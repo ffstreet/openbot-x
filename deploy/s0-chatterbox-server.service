@@ -1,0 +1,19 @@
+[Unit]
+Description=Chatterbox TTS (OpenAI-compatible speech API for OpenBot Voice Server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=openbot
+WorkingDirectory=/mnt/s0data/chatterbox
+Environment=HF_HOME=/mnt/s0data/chatterbox/hf-cache
+Environment=HF_ENDPOINT=https://hf-mirror.com
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/mnt/s0data/chatterbox/venv/bin/python /mnt/s0data/chatterbox/server.py --host 127.0.0.1 --port 8010 --preload
+Restart=always
+RestartSec=10
+KillSignal=SIGINT
+
+[Install]
+WantedBy=multi-user.target
