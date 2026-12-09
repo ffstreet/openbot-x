@@ -31,6 +31,7 @@ LOG = logging.getLogger("chatterbox-tts")
 
 MODEL_IDS = ["chatterbox-tts", "chatterbox-tts-v3"]
 TARGET_SR = 16000
+DEFAULT_LANGUAGE = "zh"   # multilingual 模型的默认语言
 
 _model = None
 _model_lock = threading.Lock()
@@ -92,13 +93,26 @@ def _load_model():
         raise RuntimeError("no chatterbox model could be loaded: " + " | ".join(attempts)) from last
 
 
-def _synthesize(text, voice=None):
+def _synthesize(text, voice=None, language=None):
     obj, mod, cls = _load_model()
     kwargs = {}
     if voice and os.path.isfile(voice):
         # voice cloning: a path to a reference wav
         kwargs["audio_prompt"] = voice
-    wav = obj.generate(text, **kwargs)
+    # 多语言模型必须显式给 language_id，否则中文会按别的语言念
+    if "Multilingual" in cls:
+        try:
+            import inspect
+            supports_lang = "language_id" in inspect.signature(obj.generate).parameters
+        except Exception:
+            supports_lang = True
+        if supports_lang:
+            kwargs["language_id"] = language or DEFAULT_LANGUAGE
+    try:
+        wav = obj.generate(text, **kwargs)
+    except TypeError:
+        kwargs.pop("language_id", None)
+        wav = obj.generate(text, **kwargs)
     sr = getattr(obj, "sr", None) or getattr(obj, "sampling_rate", None) or 24000
     return wav, int(sr)
 
@@ -212,7 +226,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         voice = payload.get("voice")
         try:
-            wav, sr = _synthesize(text, voice if isinstance(voice, str) else None)
+            wav, sr = _synthesize(
+                text,
+                voice if isinstance(voice, str) else None,
+                payload.get("language_id") or payload.get("language"),
+            )
             data = _to_wav_bytes(wav, sr)
         except Exception as exc:
             LOG.exception("synthesis failed")
