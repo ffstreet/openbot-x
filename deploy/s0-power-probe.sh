@@ -39,3 +39,13 @@ systemctl list-units --type=service --state=running --no-pager 2>/dev/null | hea
 echo "=== 6. BIOS / ACPI ==="
 cat /sys/class/dmi/id/product_name /sys/class/dmi/id/bios_version /sys/class/dmi/id/board_name 2>&1
 dmesg 2>/dev/null | grep -iE "rtc|acpi|pm:" | tail -20
+
+echo "=== 7. 局域网常开主机盘点（唤醒包必须同网段广播） ==="
+ip neigh show 2>&1 | head -30
+for h in $(seq 1 24); do
+  ip=$(printf "192.168.1.%s" "$h")
+  if ping -c1 -W1 "$ip" >/dev/null 2>&1; then
+    mac=$(ip neigh show "$ip" 2>/dev/null | awk "{print \$5}")
+    echo "UP  $ip  mac=$mac"
+  fi
+done
