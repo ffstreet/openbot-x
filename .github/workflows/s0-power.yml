@@ -1,5 +1,10 @@
 name: s0-power
 on:
+  push:
+    branches: ["deploy/s0-power-x"]
+    paths:
+      - ".github/workflows/s0-power.yml"
+      - "deploy/s0-power-probe.sh"
   workflow_dispatch:
 
 concurrency:
