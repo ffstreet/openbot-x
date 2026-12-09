@@ -1,0 +1,35 @@
+name: s0-power
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: s0-power-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  s0:
+    name: power-diag-on-s0
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: deploy/s0-power-x
+
+      - name: setup tailscale
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTH_KEY }}
+          hostname: gh-ci-s0-power
+
+      - name: probe s0
+        run: |
+          set -uo pipefail
+          { sudo tailscale status; } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      - name: power diag on s0
+        run: |
+          set -uo pipefail
+          B64=$(base64 -w0 deploy/s0-power-probe.sh)
+          sudo tailscale ssh root@100.125.10.2 "echo $B64 | base64 -d > /tmp/s0-power-probe.sh && bash /tmp/s0-power-probe.sh" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
