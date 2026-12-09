@@ -21,25 +21,34 @@ jobs:
       - name: install tailscale
         run: |
           set -euxo pipefail
-          curl -fsSL https://pkgs.tailscale.com/stable/tailscale_amd64.deb -o /tmp/tailscale.deb
-          sudo dpkg -i /tmp/tailscale.deb
-          sudo systemctl enable --now tailscaled
-          sudo tailscale version
+          VER="$(curl -fsSL https://pkgs.tailscale.com/stable/ | grep -o 'tailscale_[0-9][0-9.]*_amd64\.tgz' | sort -V | tail -1)"
+          echo "tarball: $VER"
+          test -n "$VER"
+          curl -fsSL "https://pkgs.tailscale.com/stable/${VER}" -o /tmp/ts.tgz
+          sudo tar -xzf /tmp/ts.tgz -C /tmp
+          sudo install -m 0755 /tmp/tailscale/tailscale /tmp/tailscale/tailscaled /usr/local/bin/
+          sudo mkdir -p /var/lib/tailscale /var/run/tailscale
+          sudo sh -c 'nohup /usr/local/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/tailscaled.log 2>&1 &'
+          for i in $(seq 1 30); do
+            if sudo test -S /var/run/tailscale/tailscaled.sock; then break; fi
+            sleep 2
+          done
+          sudo /usr/local/bin/tailscale version
 
       - name: join tailnet
         env:
           TS_AUTH_KEY: ${{ secrets.TS_AUTH_KEY }}
         run: |
           set -euxo pipefail
-          sudo tailscale up --authkey="$TS_AUTH_KEY" --hostname=gh-ci-s0 --accept-dns=false
-          sudo tailscale ip -4
-          sudo tailscale status
+          sudo /usr/local/bin/tailscale up --authkey="$TS_AUTH_KEY" --hostname=gh-ci-s0 --accept-dns=false
+          sudo /usr/local/bin/tailscale ip -4
+          sudo /usr/local/bin/tailscale status
 
       - name: probe s0
         run: |
           set -uo pipefail
-          sudo tailscale ping -c 2 100.125.10.2 || true
-          sudo tailscale ssh root@100.125.10.2 "id -un; hostname; uname -sr" </dev/null || true
+          sudo /usr/local/bin/tailscale ping -c 2 100.125.10.2 || true
+          sudo /usr/local/bin/tailscale ssh root@100.125.10.2 "id -un; hostname; uname -sr" </dev/null || true
 
       - name: run task on s0
         env:
@@ -48,14 +57,14 @@ jobs:
           set -uo pipefail
           test -f "$SCRIPT" || { echo "missing $SCRIPT"; exit 1; }
           echo "== transport 1: remote command =="
-          if sudo tailscale ssh root@100.125.10.2 "bash -s" < "$SCRIPT"; then
+          if sudo /usr/local/bin/tailscale ssh root@100.125.10.2 "bash -s" < "$SCRIPT"; then
             echo "== done via remote-command transport =="
           else
             echo "== transport 2: stdin =="
-            if sudo tailscale ssh root@100.125.10.2 < "$SCRIPT"; then
+            if sudo /usr/local/bin/tailscale ssh root@100.125.10.2 < "$SCRIPT"; then
               echo "== done via stdin transport =="
             else
               echo "== transport 3: pty =="
-              script -q -c "sudo tailscale ssh root@100.125.10.2" /dev/null < "$SCRIPT"
+              script -q -c "sudo /usr/local/bin/tailscale ssh root@100.125.10.2" /dev/null < "$SCRIPT"
             fi
           fi
