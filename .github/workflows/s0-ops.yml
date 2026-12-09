@@ -1,0 +1,61 @@
+name: s0-ops
+on:
+  push:
+    branches: ["deploy/s0-chatterbox-x"]
+    paths:
+      - ".github/workflows/s0-ops.yml"
+      - "deploy/**"
+  workflow_dispatch:
+
+jobs:
+  s0:
+    name: run-on-s0
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: deploy/s0-chatterbox-x
+
+      - name: install tailscale
+        run: |
+          set -euxo pipefail
+          curl -fsSL https://pkgs.tailscale.com/stable/tailscale_amd64.deb -o /tmp/tailscale.deb
+          sudo dpkg -i /tmp/tailscale.deb
+          sudo systemctl enable --now tailscaled
+          sudo tailscale version
+
+      - name: join tailnet
+        env:
+          TS_AUTH_KEY: ${{ secrets.TS_AUTH_KEY }}
+        run: |
+          set -euxo pipefail
+          sudo tailscale up --authkey="$TS_AUTH_KEY" --hostname=gh-ci-s0 --accept-dns=false
+          sudo tailscale ip -4
+          sudo tailscale status
+
+      - name: probe s0
+        run: |
+          set -uo pipefail
+          sudo tailscale ping -c 2 100.125.10.2 || true
+          sudo tailscale ssh root@100.125.10.2 "id -un; hostname; uname -sr" </dev/null || true
+
+      - name: run task on s0
+        env:
+          SCRIPT: deploy/s0-ci-task.sh
+        run: |
+          set -uo pipefail
+          test -f "$SCRIPT" || { echo "missing $SCRIPT"; exit 1; }
+          echo "== transport 1: remote command =="
+          if sudo tailscale ssh root@100.125.10.2 "bash -s" < "$SCRIPT"; then
+            echo "== done via remote-command transport =="
+          else
+            echo "== transport 2: stdin =="
+            if sudo tailscale ssh root@100.125.10.2 < "$SCRIPT"; then
+              echo "== done via stdin transport =="
+            else
+              echo "== transport 3: pty =="
+              script -q -c "sudo tailscale ssh root@100.125.10.2" /dev/null < "$SCRIPT"
+            fi
+          fi
