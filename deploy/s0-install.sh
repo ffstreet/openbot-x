@@ -47,7 +47,7 @@ printf 'Free space on /: %s GB\n' "${free_gb}"
 log "Installing the build tools"
 apt-get -o DPkg::Lock::Timeout=600 update
 apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends \
-  ca-certificates curl git build-essential python3 file xz-utils zstd rsync
+  ca-certificates curl git build-essential python3 file xz-utils zstd rsync unzip
 
 log "Installing Bun ${BUN_VERSION}"
 export BUN_INSTALL=/usr/local/bun
