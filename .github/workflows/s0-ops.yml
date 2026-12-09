@@ -27,26 +27,22 @@ jobs:
       - name: probe s0
         run: |
           set -uo pipefail
-          sudo tailscale status || true
-          sudo tailscale ip -4 || true
-          sudo tailscale ping -c 2 100.125.10.2 || true
-          sudo tailscale ssh root@100.125.10.2 "id -un; hostname; uname -sr" </dev/null || true
+          { sudo tailscale status; sudo tailscale ip -4; sudo tailscale ping -c 2 100.125.10.2; } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       - name: run task on s0
         env:
           SCRIPT: deploy/s0-ci-task.sh
         run: |
           set -uo pipefail
-          test -f "$SCRIPT" || { echo "missing $SCRIPT"; exit 1; }
-          echo "== transport 1: remote command =="
-          if sudo tailscale ssh root@100.125.10.2 "bash -s" < "$SCRIPT"; then
-            echo "== done via remote-command transport =="
-          else
-            echo "== transport 2: stdin =="
-            if sudo tailscale ssh root@100.125.10.2 < "$SCRIPT"; then
-              echo "== done via stdin transport =="
-            else
-              echo "== transport 3: pty =="
-              script -q -c "sudo tailscale ssh root@100.125.10.2" /dev/null < "$SCRIPT"
-            fi
-          fi
+          test -f "$SCRIPT" || { echo "missing $SCRIPT" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
+          echo "== transport: remote command ==" | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo tailscale ssh root@100.125.10.2 "bash -s" < "$SCRIPT" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=${PIPESTATUS[0]}
+          echo "== remote exit: $rc ==" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "== /var/log/s0-ci-task.log (tail) ==" | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo tailscale ssh root@100.125.10.2 "tail -n 60 /var/log/s0-ci-task.log" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          echo "== install log (tail) ==" | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo tailscale ssh root@100.125.10.2 "tail -n 40 /mnt/s0data/chatterbox/chatterbox-install.log" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          echo "== venv + weights ==" | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo tailscale ssh root@100.125.10.2 "ls -l /mnt/s0data/chatterbox/venv/bin/python; ls -l /mnt/s0data/chatterbox/out/; du -sh /mnt/s0data/chatterbox; df -h / /mnt/s0data" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          exit $rc
