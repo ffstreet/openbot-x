@@ -6,6 +6,20 @@ on:
       - ".github/workflows/s0-ops.yml"
       - "deploy/**"
   workflow_dispatch:
+    inputs:
+      stage:
+        description: "s0 上要跑的阶段"
+        type: choice
+        default: verify
+        options:
+          - install
+          - service
+          - migrate
+          - verify
+
+concurrency:
+  group: s0-ops-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   s0:
@@ -32,15 +46,26 @@ jobs:
       - name: run task on s0
         env:
           SCRIPT: deploy/s0-ci-task.sh
+          STAGE: ${{ inputs.stage || 'verify' }}
         run: |
           set -uo pipefail
           test -f "$SCRIPT" || { echo "missing $SCRIPT" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; }
-          echo "== transport: remote command ==" | tee -a "$GITHUB_STEP_SUMMARY"
-          sudo tailscale ssh root@100.125.10.2 "bash -s" < "$SCRIPT" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-          rc=${PIPESTATUS[0]}
-          echo "== remote exit: $rc ==" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "== stage: $STAGE ==" | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=255
+          for attempt in 1 2 3; do
+            echo "== transport: remote command (attempt $attempt) ==" | tee -a "$GITHUB_STEP_SUMMARY"
+            sudo tailscale ssh root@100.125.10.2 "bash -s" < "$SCRIPT" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+            rc=${PIPESTATUS[0]}
+            echo "== remote exit: $rc ==" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" = "255" ]; then
+              echo "transport error，重试" | tee -a "$GITHUB_STEP_SUMMARY"
+              sleep 20
+              continue
+            fi
+            break
+          done
           echo "== /var/log/s0-ci-task.log (tail) ==" | tee -a "$GITHUB_STEP_SUMMARY"
-          sudo tailscale ssh root@100.125.10.2 "tail -n 60 /var/log/s0-ci-task.log" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          sudo tailscale ssh root@100.125.10.2 "tail -n 80 /var/log/s0-ci-task.log" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
           echo "== install log (tail) ==" | tee -a "$GITHUB_STEP_SUMMARY"
           sudo tailscale ssh root@100.125.10.2 "tail -n 40 /mnt/s0data/chatterbox/chatterbox-install.log" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
           echo "== venv + weights ==" | tee -a "$GITHUB_STEP_SUMMARY"
