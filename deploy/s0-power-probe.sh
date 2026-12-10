@@ -46,3 +46,39 @@ cat /sys/class/dmi/id/product_name /sys/class/dmi/id/bios_version /sys/class/dmi
 echo
 echo "=== 7. 局域网常开主机 ==="
 ip neigh show 2>&1 | head -30
+
+echo
+echo "=== 8. WoL 可行性判定 ==="
+LAN_IF=$(ip -4 -o addr show 2>/dev/null | awk '$4 ~ /^192\.168\.1\./ {print $2; exit}')
+echo "承载 192.168.1.10 的接口: ${LAN_IF:-未找到}"
+if [ -n "${LAN_IF:-}" ]; then
+  SYSFS=$(readlink -f "/sys/class/net/$LAN_IF" 2>/dev/null)
+  case "$SYSFS" in
+    *usb*) echo "VERDICT_WOL=不可用 该地址在 USB 设备上，USB WiFi 不支持魔术包唤醒";;
+    *)    echo "VERDICT_WOL=可能可用 该地址在 PCI/板载网卡上，需 ethtool 支持 wake-on:g 且 BIOS 开启 Wake on LAN";;
+  esac
+  echo "  mac=$(cat /sys/class/net/$LAN_IF/address)"
+  echo "  wol_flag=$(cat /sys/class/net/$LAN_IF/wol 2>/dev/null)"
+fi
+echo "VERDICT_WOL_ANY=$(for i in $(ls /sys/class/net | grep -v '^lo$'); do ethtool $i 2>/dev/null | grep -qi 'supports wake-on:.*g' && echo $i; done | tr '\n' ',')"
+
+echo
+echo "=== 9. 休眠档位判定 ==="
+MS=$(cat /sys/power/mem_sleep 2>/dev/null)
+echo "mem_sleep=$MS"
+case "$MS" in
+  *s3*) echo "VERDICT_S3=支持 suspend-to-RAM";;
+  *)    echo "VERDICT_S3=不支持 suspend-to-RAM";;
+esac
+case "$MS" in
+  *disk*|*s4*) echo "VERDICT_S4=支持 hibernate-to-disk";;
+  *)    echo "VERDICT_S4=不支持 hibernate-to-disk";;
+esac
+SWAP_B=$(swapon --show --bytes --noheadings 2>/dev/null | awk '{s+=$3} END {print s+0}')
+MEM_B=$(awk '/MemTotal/{print $2*1024}' /proc/meminfo 2>/dev/null)
+echo "swap_bytes=${SWAP_B:-0} mem_bytes=${MEM_B:-0}"
+if [ "${SWAP_B:-0}" -ge "${MEM_B:-1}" ] && [ "${MEM_B:-0}" -gt 0 ]; then
+  echo "VERDICT_HIBERNATE=swap 足够，hibernate 可用"
+else
+  echo "VERDICT_HIBERNATE=swap 不足，hibernate 会失败；只能用 suspend"
+fi
