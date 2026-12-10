@@ -1,0 +1,10 @@
+[Unit]
+Description=s0 睡眠循环（RTC 闹钟 + 休眠，到点自醒）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/s0-sleep-cycle.sh
+# 醒来后不要残留锁
+TimeoutStartSec=0

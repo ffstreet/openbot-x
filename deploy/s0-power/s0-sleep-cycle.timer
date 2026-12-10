@@ -1,0 +1,10 @@
+[Unit]
+Description=s0 定时休眠（到点睡，RTC 闹钟到点自醒）
+
+[Timer]
+OnCalendar=*-*-* 02:00
+Persistent=true
+Unit=s0-sleep-cycle.service
+
+[Install]
+WantedBy=timers.target
