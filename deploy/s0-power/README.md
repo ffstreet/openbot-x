@@ -65,3 +65,24 @@ VERDICT_HIBERNATE）。这些数字在本 runbook 写定之前**都是未知数*
    192.168.1.11 hp。魔术包是二层帧，不跨路由器。
 
 ### 3.3 兜底：机箱电源键
+
+## 4. 体检
+
+s0 本机（root）：`bash deploy/s0-power-probe.sh`
+
+输出含关键判定行：
+- `VERDICT_WOL=` 魔术包是否可行（当前预期：不可用，网卡在 USB 上）
+- `VERDICT_S3=` / `VERDICT_S4=` 支持哪些睡眠档位
+- `VERDICT_HIBERNATE=` 休眠到磁盘是否可行（swap 够不够）
+
+CI 侧通道：分支 deploy/s0-power-x 的 .github/workflows/s0-power.yml。
+**注意**：此前所有 run 显示 success 都是假绿——tailscale github-action 默认
+ssh-strict=true，runner 上没有 s0 的主机密钥，命令根本没进 s0，而步骤末尾的
+`|| true` 又把失败吞掉。现已改为 ssh-strict: false 并透传远端退出码。
+
+## 5. 唤醒后验收
+
+- tailnet 上 s0 重新出现（connectedToControl=true）
+- openbot.service、nginx、openbot-serve-sync.timer 回 active
+- https://s0.bombay-char.ts.net:8445/app 出登录页
+- CI -> s0 的 tailscale ssh 恢复
