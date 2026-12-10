@@ -113,8 +113,15 @@ if [ -z "$ALARM" ] || [ "$ALARM" = "0" ]; then
 fi
 
 # 5) 睡
-log "进入休眠：$MODE"
-rtcwake -m "$MODE" -t "$TARGET"
+# rtcwake 只认 mem(S3)/disk(S4)，不认 suspend/hibernate，这里做一次映射
+RTC_MODE=""
+case "$MODE" in
+  suspend)   RTC_MODE=mem ;;
+  hibernate) RTC_MODE=disk ;;
+  *)         RTC_MODE="$MODE" ;;
+esac
+log "进入休眠：$MODE（rtcwake -m $RTC_MODE）"
+rtcwake -m "$RTC_MODE" -t "$TARGET"
 RC=$?
 log "已从休眠返回（rtcwake rc=$RC），当前时间 $(date -Is)"
 log "resume 后网卡："
