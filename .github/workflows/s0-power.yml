@@ -19,6 +19,8 @@ on:
           - sleep-disarm
           - cancel
           - sleep-now
+          - shutdown
+          - install-resume-net
       mode:
         description: "休眠档位"
         type: choice
@@ -100,18 +102,18 @@ jobs:
           echo "== cancel exit: $rc ==" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: upload control files to s0
-        if: ${{ inputs.stage && inputs.stage != 'probe' && inputs.stage != 'cancel' && inputs.stage != 'sleep-disarm' }}
+        if: ${{ inputs.stage && inputs.stage != 'probe' && inputs.stage != 'cancel' && inputs.stage != 'sleep-disarm'  && inputs.stage != 'shutdown' }}
         run: |
           set -uo pipefail
           sudo tailscale ssh root@100.125.10.2 "mkdir -p /tmp/s0-sleep" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
-          for f in s0-sleep-cycle.sh s0-sleep-ctl.sh s0-sleep-cycle.service s0-sleep-cycle.timer sleep-cycle.env.example; do
+          for f in s0-sleep-cycle.sh s0-sleep-ctl.sh s0-sleep-cycle.service s0-sleep-cycle.timer sleep-cycle.env.example s0-resume-net.sh s0-resume-net.service; do
             echo "== send $f ==" | tee -a "$GITHUB_STEP_SUMMARY"
             sudo tailscale ssh root@100.125.10.2 "mkdir -p /tmp/s0-sleep && cat > /tmp/s0-sleep/$f" < "deploy/s0-power/$f" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
           done
           sudo tailscale ssh root@100.125.10.2 "ls -l /tmp/s0-sleep" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       - name: run sleep-cycle control
-        if: ${{ inputs.stage && inputs.stage != 'probe' && inputs.stage != 'cancel' && inputs.stage != 'sleep-disarm' }}
+        if: ${{ inputs.stage && inputs.stage != 'probe' && inputs.stage != 'cancel' && inputs.stage != 'sleep-disarm'  && inputs.stage != 'shutdown' && inputs.stage != 'install-resume-net' }}
         env:
           STAGE: ${{ inputs.stage }}
           MODE: ${{ inputs.mode }}
@@ -142,8 +144,28 @@ jobs:
           done
           exit $rc
 
+      - name: install resume-net fix on s0
+        if: ${{ inputs.stage == 'install-resume-net' }}
+        run: |
+          set -uo pipefail
+          sudo tailscale ssh root@100.125.10.2 'install -Dm755 /tmp/s0-sleep/s0-sleep-cycle.sh /usr/local/sbin/s0-sleep-cycle.sh; install -Dm755 /tmp/s0-sleep/s0-resume-net.sh /usr/local/sbin/s0-resume-net.sh; install -Dm644 /tmp/s0-sleep/s0-resume-net.service /etc/systemd/system/s0-resume-net.service; systemctl daemon-reload; systemctl enable s0-resume-net.service; echo INSTALL_DONE; systemctl is-enabled s0-resume-net.service' 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=${PIPESTATUS[0]}
+          echo "== install exit: $rc ==" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "== RTC multi-device write check (now+120s, read back, then clear; machine does not sleep) ==" | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo tailscale ssh root@100.125.10.2 'TARGET=$(( $(date +%s) + 120 )); for wa in /sys/class/rtc/rtc*/wakealarm; do [ -w "$wa" ] || continue; if echo "$TARGET" > "$wa" 2>/dev/null; then echo "RTC_WRITE_OK $wa readback=$(cat "$wa" 2>/dev/null) target=$TARGET"; else echo "RTC_WRITE_FAIL $wa"; fi; done; for wa in /sys/class/rtc/rtc*/wakealarm; do [ -w "$wa" ] || continue; echo 0 > "$wa" 2>/dev/null; done; echo RTC_ALARMS_CLEARED' 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+      - name: shutdown s0 (disarm sleep timer, then power off)
+        if: ${{ inputs.stage == 'shutdown' }}
+        run: |
+          set -uo pipefail
+          sudo tailscale ssh root@100.125.10.2 'systemctl disable --now s0-sleep-cycle.timer 2>/dev/null; systemctl stop s0-sleep-cycle.service 2>/dev/null; rm -f /etc/systemd/system/s0-sleep-cycle.timer /etc/systemd/system/s0-sleep-cycle.service; systemctl mask s0-sleep-cycle.timer s0-sleep-cycle.service 2>/dev/null; systemctl daemon-reload; mkdir -p /etc/s0; printf "canceled %s\n" "$(date -Is)" > /etc/s0/sleep-canceled; echo DISARM_DONE; systemctl poweroff' 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=${PIPESTATUS[0]}
+          echo "== shutdown exit: $rc ==" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+
       - name: power diag on s0
-        if: ${{ inputs.stage != 'cancel' && inputs.stage != 'sleep-disarm' }}
+        if: ${{ inputs.stage != 'cancel' && inputs.stage != 'sleep-disarm'  && inputs.stage != 'shutdown' }}
         run: |
           set -uo pipefail
           B64=$(base64 -w0 deploy/s0-power-probe.sh)

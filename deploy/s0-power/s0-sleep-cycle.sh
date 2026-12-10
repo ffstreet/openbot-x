@@ -111,6 +111,16 @@ fi
 
 # 4) 武装 RTC 闹钟
 rtcwake -m no -t "$TARGET" || { log "设置 RTC 闹钟失败"; exit 4; }
+# arm every RTC: rtcwake only writes /dev/rtc0, but the BIOS may honour a different RTC.
+# so push the same target epoch into the wakealarm of every RTC device.
+for wa in /sys/class/rtc/rtc*/wakealarm; do
+  [ -w "$wa" ] || continue
+  if echo "$TARGET" > "$wa" 2>/dev/null; then
+    log "RTC alarm written to $wa = $(cat "$wa" 2>/dev/null)"
+  else
+    log "failed to write RTC alarm to $wa"
+  fi
+done
 ALARM="$(cat "$ALARM_FILE" 2>/dev/null || echo 0)"
 log "wakealarm=$ALARM"
 if [ -z "$ALARM" ] || [ "$ALARM" = "0" ]; then
@@ -131,5 +141,19 @@ rtcwake -m "$RTC_MODE" -t "$TARGET"
 RC=$?
 log "已从休眠返回（rtcwake rc=$RC），当前时间 $(date -Is)"
 log "resume 后网卡："
+# after resume the USB NIC may not be enumerated (machine alive but unreachable):
+# wait up to 30s, and if it still has no IPv4 reload rtl8192cu and restart NetworkManager.
+for i in $(seq 1 30); do
+  ip -4 addr show dev wlx04a1516b3598 2>/dev/null | grep -q 'inet ' && break
+  sleep 1
+done
+if ! ip -4 addr show dev wlx04a1516b3598 2>/dev/null | grep -q 'inet '; then
+  log "no IPv4 on wlx04a1516b3598 30s after resume: reload rtl8192cu and restart NetworkManager"
+  modprobe -r rtl8192cu 2>/dev/null || true
+  sleep 2
+  modprobe rtl8192cu 2>/dev/null || true
+  systemctl restart NetworkManager 2>/dev/null || true
+  sleep 5
+fi
 ip -brief addr show 2>/dev/null | sed 's/^/  /'
 exit 0

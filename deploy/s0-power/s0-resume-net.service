@@ -1,0 +1,10 @@
+[Unit]
+Description=s0 resume: repair the USB NIC after resume
+After=suspend.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/s0-resume-net.sh
+
+[Install]
+WantedBy=suspend.target
