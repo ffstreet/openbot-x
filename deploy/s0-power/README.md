@@ -47,21 +47,31 @@ ACTION=sleep-now WAKE_IN=5 bash /usr/local/sbin/s0-sleep-ctl.sh
 
 代价：swap 必须 ≥ 物理内存，否则 resume 会失败。`swap_total_kb` 与 `mem_total_kb` 在 `--status` 里能看到。
 
-## CI 远程控制面（s0-sleep-cycle.yml）
+## CI 远程控制面（s0-power.yml 的 stage 输入）
 
 我可以从 CI 直接控制 s0 的睡眠循环，不必手上有 shell：
 
-| action | 作用 |
+| stage | 作用 |
 |---|---|
-| `status` | 只读：定时器状态、配置、RTC 闹钟、下次唤醒时刻（默认动作） |
-| `install` | 装脚本 + systemd timer，设 `SLEEP_AT`/`WAKE_AT`/`MODE` |
-| `disarm` | 停用定时器、清零 RTC 闹钟 |
+| `probe` | 只跑硬件体检（默认动作） |
+| `sleep-status` | 只读：定时器状态、配置、RTC 闹钟、下次唤醒时刻 |
+| `sleep-install` | 装脚本 + systemd timer，设 `SLEEP_AT`/`WAKE_AT`/`MODE` |
+| `sleep-disarm` | 停用定时器、清零 RTC 闹钟 |
 | `sleep-now` | 立刻睡；配合 `wake_in`（分钟）或 `wake_at`（HH:MM）指定何时醒 |
 
-触发方式：仓库 `ffstreet/openbot-x`、分支 `deploy/s0-power-x`、工作流 `s0-sleep-cycle.yml`。
-它会先把 `deploy/s0-power/` 下的 5 个文件送到 s0 的 `/tmp/s0-sleep/`，再用 `tailscale ssh` 执行 `s0-sleep-ctl.sh`。
+触发方式：仓库 `ffstreet/openbot-x`、分支 `deploy/s0-power-x`、工作流 `s0-power.yml`，用它的 `stage` 输入选择动作（probe / sleep-status / sleep-install / sleep-disarm / sleep-now），可再带 `mode`、`sleep_at`、`wake_at`、`wake_in`。
 
-已知坑：tailscale/action 默认 `ssh-strict: true`，runner 上没有 s0 的主机密钥会直接失败；工作流里已改 `ssh-strict: false` 并透传远端退出码（commit 68c63dc）。s0 的 `device.sshEnabled` 现为 true。若日志出现 `Tailscale SSH requires an additional check` 或 502 dial timeout，把日志里的 `https://login.tailscale.com/a/<code>` 链接给 Henry 点开完成一次校验。
+工作流会先把 `deploy/s0-power/` 下的控制文件送到 s0 的 `/tmp/s0-sleep/`，再用 `tailscale ssh` 执行 `s0-sleep-ctl.sh`。
+
+**注意**：GitHub 只登记默认分支（main）上的工作流；只存在于特性分支的新工作流文件，push 触发正常但 API dispatch 会报 404 "Workflow not found"。所以控制面并入了已登记的 `s0-power.yml`，不另开文件。
+
+已知坑：
+- tailscale/action 默认 `ssh-strict: true`，runner 上没有 s0 的主机密钥会直接失败；工作流里已改 `ssh-strict: false` 并透传远端退出码（commit 68c63dc）。
+- s0 的 `device.sshEnabled` 现为 true。
+- 若日志出现 `Tailscale SSH requires an additional check` 或 502 dial timeout，把日志里的 `https://login.tailscale.com/a/<code>` 链接给 Henry 点开完成一次校验。
+- 步骤日志存在 blob 存储，常被代理挡住；结论看 `$GITHUB_STEP_SUMMARY` 或用 GitHub API 读 job steps 的 conclusion。
+- 工作流第一步是 `bash -n` 自检，脚本语法错会在 runner 上就挡住，不会带到 s0。
+- s0 关机时 `tailscale ssh` 会挂住直到 workflow timeout（20 分钟），这是预期现象，不是通道故障。
 
 ## 路径 B：魔术包按需唤醒
 
@@ -75,7 +85,7 @@ ACTION=sleep-now WAKE_IN=5 bash /usr/local/sbin/s0-sleep-ctl.sh
 - 192.168.1.6 msi-z790p（Windows）
 - 192.168.1.11 hp（Debian）
 - 192.168.1.2 dh-mbp.local（Mac）
-- 192.168.1.1 网关（192.168.1.0/24 的路由器，中国移动智能家庭网关，是否自带「网络唤醒」待确认）
+- 192.168.1.1 网关（192.168.1.0/24 的路由器，中国移动智能家庭网关，仅 HTTP，是否自带「网络唤醒」待确认）
 
 CI 出口在公网，**发不到家里广播**，所以唤醒包必须由家里那台的机器发。
 
@@ -88,7 +98,7 @@ python3 -c "import socket;p=b'\xff'*6+bytes.fromhex('<MAC去冒号>')*16;s=socke
 
 ## CI 体检通道
 
-- `.github/workflows/s0-power.yml`：dispatch 触发 → Tailscale SSH 到 `root@100.125.10.2` 执行 `deploy/s0-power-probe.sh`，输出写 `$GITHUB_STEP_SUMMARY`（步骤日志在 blob 存储上会被代理挡，只能读 summary）。
+- `.github/workflows/s0-power.yml`（`stage=probe`）：dispatch 触发 → Tailscale SSH 到 `root@100.125.10.2` 执行 `deploy/s0-power-probe.sh`，输出写 `$GITHUB_STEP_SUMMARY`（步骤日志在 blob 存储上会被代理挡，只能读 summary）。
 - 体检内容：网卡归属、`Supports Wake-on`、`mem_sleep` 支持档位、swap 与物理内存关系、RTC 是否存在、服务状态，输出 `VERDICT_S3` / `VERDICT_S4` / `VERDICT_HIBERNATE` / `VERDICT_WOL`。
 
 ## 文件
