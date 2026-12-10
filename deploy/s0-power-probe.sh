@@ -96,3 +96,51 @@ for d in /sys/bus/usb/devices/*/; do
 done
 echo "--- dmesg: USB 枚举与输入设备 ---"
 dmesg 2>/dev/null | grep -Ei "usb [0-9]+-[0-9.]+: new|input:|hid-generic|Logitech" | tail -60
+
+echo
+echo "=== 11. 网络连通性 ==="
+echo "--- 默认路由 / DNS ---"
+ip route show default 2>&1
+GW=$(ip route show default 2>/dev/null | awk '{print $3; exit}')
+echo "gateway=$GW"
+echo "resolv.conf:"; cat /etc/resolv.conf 2>&1
+echo "--- ping 网关 ---"
+ping -c 3 -W 2 "${GW:-192.168.1.1}" 2>&1 | tail -3
+echo "--- ping 外网 ---"
+for h in 223.5.5.5 114.114.114.114 1.1.1.1 8.8.8.8; do
+  echo "[$h] $(ping -c 3 -W 2 "$h" 2>&1 | tail -2 | tr '\n' ' ')"
+done
+echo "--- DNS 解析 ---"
+for d in github.com api.github.com controlplane.tailscale.com login.tailscale.com; do
+  echo "$d -> $(getent hosts "$d" 2>&1 | head -2 | tr '\n' ' ')"
+done
+echo "--- HTTPS 出网 ---"
+for u in https://api.github.com https://controlplane.tailscale.com https://www.baidu.com; do
+  echo "[$u] $(curl -sS -o /dev/null -w 'http=%{http_code} dns=%{time_namelookup}s conn=%{time_connect}s total=%{time_total}s' --max-time 10 "$u" 2>&1)"
+done
+echo "--- tailscale 自检 ---"
+tailscale ip -4 2>&1
+tailscale status 2>&1 | head -25
+command -v tailscale >/dev/null && tailscale netcheck 2>&1 | head -30
+echo "--- tailscale ping 对端 s4 (100.83.128.67) ---"
+tailscale ping --c 3 --timeout=8s 100.83.128.67 2>&1 | tail -4 || true
+echo "--- 网卡计数 / 错误 ---"
+for i in $(ls /sys/class/net | grep -v '^lo$'); do
+  echo "$i rx=$(cat /sys/class/net/$i/statistics/rx_bytes 2>/dev/null) tx=$(cat /sys/class/net/$i/statistics/tx_bytes 2>/dev/null) errs=$(cat /sys/class/net/$i/statistics/rx_errors 2>/dev/null)/$(cat /sys/class/net/$i/statistics/tx_errors 2>/dev/null) carrier=$(cat /sys/class/net/$i/carrier 2>/dev/null)"
+done
+echo "--- 无线链路 ---"
+if command -v iw >/dev/null; then
+  for i in $(ls /sys/class/net); do
+    if [ -d "/sys/class/net/$i/wireless" ]; then
+      echo "wireless iface=$i"
+      iw dev "$i" link 2>&1 | head -12
+      iw dev "$i" station dump 2>&1 | grep -Ei 'signal|bitrate|tx bytes|rx bytes|connected time' | head -10
+    fi
+  done
+else
+  echo "NO iw"
+fi
+echo "--- 路由表全览 ---"
+ip route 2>&1
+echo "--- 监听端口 ---"
+ss -tulpn 2>&1 | head -30

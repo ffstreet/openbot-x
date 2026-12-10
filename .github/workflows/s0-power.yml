@@ -83,6 +83,10 @@ jobs:
         run: |
           set -uo pipefail
           { sudo tailscale status; } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          echo "--- tailscale ping s0 (CI -> s0) ---" | tee -a "$GITHUB_STEP_SUMMARY"
+          for i in 1 2 3; do
+            { sudo tailscale ping --c 3 --timeout=10s 100.125.10.2; } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          done
           # s0 若关机，tailnet 上表现为 offline + SSH dial timeout，
           # 这不是通道故障。显式写一行结论，避免误判。
           if sudo tailscale status 2>/dev/null | grep -q '^100.125.10.2 .* offline'; then
