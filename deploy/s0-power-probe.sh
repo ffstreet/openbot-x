@@ -95,7 +95,7 @@ for d in /sys/bus/usb/devices/*/; do
   echo "  devpath=$(cat "$d/devpath" 2>/dev/null)"
 done
 echo "--- dmesg: USB 枚举与输入设备 ---"
-dmesg 2>/dev/null | grep -Ei "usb [0-9]+-[0-9.]+: new|input:|hid-generic|Logitech" | tail -60
+dmesg 2>/dev/null | grep -Ei "usb [0-9]+-[0-9.]+: new|input:|hid-generic|Logitech" | tail -60 || true
 
 echo
 echo "=== 11. 网络连通性 ==="
@@ -143,4 +143,29 @@ fi
 echo "--- 路由表全览 ---"
 ip route 2>&1
 echo "--- 监听端口 ---"
-ss -tulpn 2>&1 | head -30
+ss -tulpn 2>&1 | head -30 || true
+
+echo
+echo "=== 12. TCP 出网诊断 ==="
+echo "--- 策略路由 / 路由决策 ---"
+ip rule show 2>&1
+for t in 20.6.7.17 223.5.5.5 104.16.0.1; do echo "route get $t -> $(ip route get "$t" 2>&1 | head -1)"; done
+echo "--- nftables ---"
+nft list ruleset 2>&1 | head -60 || echo "NO nft"
+echo "--- iptables nat ---"
+iptables -t nat -S 2>&1 | head -30 || echo "NO iptables"
+echo "--- TCP 直连测试（不经 DNS）---"
+for tgt in "192.168.1.1 80" "223.5.5.5 53" "20.6.7.17 443" "20.205.243.168 443" "1.1.1.1 443" "104.16.0.1 443"; do
+  set -- $tgt
+  if timeout 6 bash -c "cat < /dev/null > /dev/tcp/$1/$2" 2>/dev/null; then echo "TCP $1:$2 OK"; else echo "TCP $1:$2 FAIL/timeout"; fi
+done
+echo "--- TCP 指定源接口出网（绕 TUN 源绑定）---"
+timeout 8 curl -sS -o /dev/null -w "if_bind http=%{http_code} conn=%{time_connect} total=%{time_total}\n" --interface wlx04a1516b3598 --max-time 8 https://www.baidu.com 2>&1 || true
+echo "--- 代理环境 / systemd 代理配置 ---"
+env | grep -i proxy || echo "no proxy env"
+systemctl list-units --type=service --state=running 2>&1 | grep -Ei "xray|tun2socks|clash|sing-box|v2ray|proxy" || true
+echo "--- xray / tun2socks 进程与最近日志 ---"
+ps -eo pid,etime,cmd 2>&1 | grep -Ei "xray|tun2socks" | grep -v grep
+journalctl -u xray --no-pager -n 25 2>&1 | tail -25 || true
+echo "--- tailscaled 日志里的连接问题 ---"
+journalctl -u tailscaled --no-pager -n 40 2>&1 | grep -Ei "error|timeout|unable|dial" | tail -20 || true
