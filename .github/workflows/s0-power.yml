@@ -102,7 +102,7 @@ jobs:
           sudo tailscale ssh root@100.125.10.2 "mkdir -p /tmp/s0-sleep" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
           for f in s0-sleep-cycle.sh s0-sleep-ctl.sh s0-sleep-cycle.service s0-sleep-cycle.timer sleep-cycle.env.example; do
             echo "== send $f ==" | tee -a "$GITHUB_STEP_SUMMARY"
-            sudo tailscale ssh root@100.125.10.2 "cat > /tmp/s0-sleep/$f" < "deploy/s0-power/$f" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+            sudo tailscale ssh root@100.125.10.2 "mkdir -p /tmp/s0-sleep && cat > /tmp/s0-sleep/$f" < "deploy/s0-power/$f" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
           done
           sudo tailscale ssh root@100.125.10.2 "ls -l /tmp/s0-sleep" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
 
