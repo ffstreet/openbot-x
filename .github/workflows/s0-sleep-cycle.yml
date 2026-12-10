@@ -47,6 +47,21 @@ jobs:
         with:
           ref: deploy/s0-power-x
 
+      - name: lint control scripts
+        run: |
+          set -uo pipefail
+          rc=0
+          for f in deploy/s0-power/*.sh; do
+            echo "== bash -n $f ==" | tee -a "$GITHUB_STEP_SUMMARY"
+            if bash -n "$f" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"; then
+              echo "LINT_OK $f" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "LINT_FAIL $f" | tee -a "$GITHUB_STEP_SUMMARY"
+              rc=1
+            fi
+          done
+          exit $rc
+
       - name: setup tailscale
         uses: tailscale/github-action@v2
         with:
