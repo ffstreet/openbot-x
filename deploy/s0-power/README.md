@@ -18,11 +18,11 @@
 
 装（需要 s0 在线；s0 关机时这一步做不了）：
 ```bash
-bash deploy/s0-power/s0-sleep-ctl.sh    # ACTION=install
+ACTION=install bash deploy/s0-power/s0-sleep-ctl.sh
 ```
 或者由 CI 远程做（**推荐**，见下节）：
 ```
-workflow: s0-sleep-cycle.yml   action=install   mode=auto  sleep_at=02:00  wake_at=07:30
+workflow: s0-power.yml   stage=sleep-install   mode=auto   sleep_at=02:00   wake_at=07:30
 ```
 
 只读校验：
