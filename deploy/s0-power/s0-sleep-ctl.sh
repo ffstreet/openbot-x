@@ -37,9 +37,19 @@ case "$ACTION" in
     fi
 
     # 命令行/环境变量覆盖配置文件（只覆盖给了值的项）
-    if [ -n "${MODE:-}" ]; then     then grep -q '^MODE=' "$ENV" && sed -i "s|^MODE=.*|MODE=$MODE|" "$ENV" || echo "MODE=$MODE" >> "$ENV"; fi
-    if [ -n "${SLEEP_AT:-}" ]; then then grep -q '^SLEEP_AT=' "$ENV" && sed -i "s|^SLEEP_AT=.*|SLEEP_AT=$SLEEP_AT|" "$ENV" || echo "SLEEP_AT=$SLEEP_AT" >> "$ENV"; fi
-    if [ -n "${WAKE_AT:-}" ]; then  then grep -q '^WAKE_AT=' "$ENV"  && sed -i "s|^WAKE_AT=.*|WAKE_AT=$WAKE_AT|" "$ENV"  || echo "WAKE_AT=$WAKE_AT" >> "$ENV"; fi
+    set_env() {
+      # set_env <键> <值>：有则替换，无则追加
+      local k="$1" v="$2"
+      [ -n "$v" ] || return 0
+      if grep -q "^${k}=" "$ENV"; then
+        sed -i "s|^${k}=.*|${k}=${v}|" "$ENV"
+      else
+        echo "${k}=${v}" >> "$ENV"
+      fi
+    }
+    set_env $ENV "${$ENV:-}"
+    set_env $ENV "${$ENV:-}"
+    set_env $ENV "${$ENV:-}"
 
     SLEEP_AT_EFF="$(sed -n 's/^SLEEP_AT=//p' "$ENV" | tail -n1)"; SLEEP_AT_EFF="${SLEEP_AT_EFF:-02:00}"
 
