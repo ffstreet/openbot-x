@@ -27,6 +27,10 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTH_KEY }}
           hostname: gh-ci-s0-power
+          # 关键修复：默认 ssh-strict=true 会因 runner 上没有 s0 的主机密钥而
+          # 直接拒绝连接（"No ED25519 host key is known ... strict checking"），
+          # 表现为假绿。这里改为非严格校验，让通道真正打通。
+          ssh-strict: false
 
       - name: probe s0
         run: |
@@ -37,4 +41,7 @@ jobs:
         run: |
           set -uo pipefail
           B64=$(base64 -w0 deploy/s0-power-probe.sh)
-          sudo tailscale ssh root@100.125.10.2 "echo $B64 | base64 -d > /tmp/s0-power-probe.sh && bash /tmp/s0-power-probe.sh" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          sudo tailscale ssh root@100.125.10.2 "echo $B64 | base64 -d > /tmp/s0-power-probe.sh && bash /tmp/s0-power-probe.sh" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=${PIPESTATUS[0]}
+          echo "== remote exit: $rc ==" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $rc
