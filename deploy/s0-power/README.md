@@ -8,34 +8,60 @@
 
 两条互不替代的路：
 
-**A. RTC 自醒（不依赖硬件改动）** — s0 自己设闹钟再睡，到点自己醒。需要 s0 已经开机并跑起睡眠循环。这是当前唯一不靠任何常开机器的路。
+**A. RTC 自醒（不依赖硬件改动）** — s0 自己设闹钟再睡，到点自己醒。需要 s0 已经开机并跑起睡眠循环。这是当前唯一不靠任何常开机器的路，也是本目录这套脚本做的事。
 
 **B. 魔术包按需唤醒（真正「想叫醒就叫醒」）** — 必须先满足硬件前提，见下。
 
 ## 路径 A：RTC 自醒
 
-1. s0 开机（目前唯一手段是机箱电源键；一旦路径 B 打通就不用了）。
-2. 装睡眠循环：
-   ```bash
-   bash deploy/s0-power/install-sleep-cycle.sh
-   ```
-3. 只读校验：
-   ```bash
-   bash /usr/local/sbin/s0-sleep-cycle.sh --status
-   ```
-   输出 `wakealarm=` 与 `next_wake=`；`wakealarm=0` 表示闹钟没武装上。
-4. 实测一轮（睡 5 分钟自己回来）：
-   ```bash
-   bash /usr/local/sbin/s0-sleep-cycle.sh --wake-in 5
-   ```
-   醒来后看 `tailscale status` 里 s0 是否恢复 online、`openbot.service` 是否 active。
+原理：`rtcwake -m no -t <epoch>` 先把 RTC 闹钟武装好，再 `rtcwake -m mem|disk -t <epoch>` 休眠。RTC 到点把机器叫醒，**不经过网卡、不需要任何人在线**。
 
-配置在 `/etc/s0/sleep-cycle.env`：`MODE`（suspend/hibernate）、`SLEEP_AT`、`WAKE_AT`。改完 `systemctl restart s0-sleep-cycle.timer` 生效。
+装（需要 s0 在线；s0 关机时这一步做不了）：
+```bash
+bash deploy/s0-power/s0-sleep-ctl.sh    # ACTION=install
+```
+或者由 CI 远程做（**推荐**，见下节）：
+```
+workflow: s0-sleep-cycle.yml   action=install   mode=auto  sleep_at=02:00  wake_at=07:30
+```
 
-S3 vs S4 的取舍：
-- `suspend`（S3）：唤醒快，但 S3 下 USB 口常掉电，**USB WiFi 网卡可能醒不过来**，等于醒来但失联。
-- `hibernate`（S4）：resume 像开机，USB 网卡会重新枚举，最适合 USB 网卡的 s0；代价是 swap 必须 ≥ 物理内存，且唤醒慢一点。
-判定看 `deploy/s0-power-probe.sh` 的 `VERDICT_S3` / `VERDICT_S4` / `VERDICT_HIBERNATE`。
+只读校验：
+```bash
+bash /usr/local/sbin/s0-sleep-cycle.sh --status
+```
+输出 `wakealarm=` 与 `next_wake=`；`wakealarm=0` 表示闹钟没武装上。
+
+实测一轮（睡 5 分钟自己回来）：
+```bash
+ACTION=sleep-now WAKE_IN=5 bash /usr/local/sbin/s0-sleep-ctl.sh
+```
+醒来后看 `tailscale status` 里 s0 是否恢复 online、`openbot.service` 是否 active。
+
+配置在 `/etc/s0/sleep-cycle.env`：`MODE`（auto/suspend/hibernate）、`SLEEP_AT`、`WAKE_AT`。
+
+### S3 还是 S4
+
+`MODE=auto` 的判定：内核支持 S4 且 `swap >= 物理内存` 就用 hibernate，否则用 suspend。
+
+理由是本机的 USB 网卡：**S3 下 USB 口常掉电，resume 后网卡可能起不来**——机器醒了但在网络上等于没醒，还可能把 RTC 闹钟消耗掉却没人知道。S4 休眠到磁盘 resume 像开机，USB 会重新枚举。
+
+代价：swap 必须 ≥ 物理内存，否则 resume 会失败。`swap_total_kb` 与 `mem_total_kb` 在 `--status` 里能看到。
+
+## CI 远程控制面（s0-sleep-cycle.yml）
+
+我可以从 CI 直接控制 s0 的睡眠循环，不必手上有 shell：
+
+| action | 作用 |
+|---|---|
+| `status` | 只读：定时器状态、配置、RTC 闹钟、下次唤醒时刻（默认动作） |
+| `install` | 装脚本 + systemd timer，设 `SLEEP_AT`/`WAKE_AT`/`MODE` |
+| `disarm` | 停用定时器、清零 RTC 闹钟 |
+| `sleep-now` | 立刻睡；配合 `wake_in`（分钟）或 `wake_at`（HH:MM）指定何时醒 |
+
+触发方式：仓库 `ffstreet/openbot-x`、分支 `deploy/s0-power-x`、工作流 `s0-sleep-cycle.yml`。
+它会先把 `deploy/s0-power/` 下的 5 个文件送到 s0 的 `/tmp/s0-sleep/`，再用 `tailscale ssh` 执行 `s0-sleep-ctl.sh`。
+
+已知坑：tailscale/action 默认 `ssh-strict: true`，runner 上没有 s0 的主机密钥会直接失败；工作流里已改 `ssh-strict: false` 并透传远端退出码（commit 68c63dc）。s0 的 `device.sshEnabled` 现为 true。若日志出现 `Tailscale SSH requires an additional check` 或 502 dial timeout，把日志里的 `https://login.tailscale.com/a/<code>` 链接给 Henry 点开完成一次校验。
 
 ## 路径 B：魔术包按需唤醒
 
@@ -60,17 +86,16 @@ wakeonlan -i <网卡> <MAC>                  # 次选
 python3 -c "import socket;p=b'\xff'*6+bytes.fromhex('<MAC去冒号>')*16;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1);s.sendto(p,('192.168.1.255',9))"
 ```
 
-## CI 通道
+## CI 体检通道
 
-- 仓库 `ffstreet/openbot-x`，分支 `deploy/s0-power-x`。
 - `.github/workflows/s0-power.yml`：dispatch 触发 → Tailscale SSH 到 `root@100.125.10.2` 执行 `deploy/s0-power-probe.sh`，输出写 `$GITHUB_STEP_SUMMARY`（步骤日志在 blob 存储上会被代理挡，只能读 summary）。
-- 已知坑：tailscale/action 默认 `ssh-strict: true`，runner 上没有 s0 的主机密钥会直接失败；已改 `ssh-strict: false` 并透传远端退出码（commit 68c63dc）。s0 的 `device.sshEnabled` 现为 true。
+- 体检内容：网卡归属、`Supports Wake-on`、`mem_sleep` 支持档位、swap 与物理内存关系、RTC 是否存在、服务状态，输出 `VERDICT_S3` / `VERDICT_S4` / `VERDICT_HIBERNATE` / `VERDICT_WOL`。
 
 ## 文件
 
-- `deploy/s0-power/s0-sleep-cycle.sh` — 睡眠循环本体（设 RTC 闹钟、休眠、醒来自检、`--status` 只读）。
-- `deploy/s0-power/install-sleep-cycle.sh` — 在 s0 上装脚本 + systemd timer。
+- `deploy/s0-power/s0-sleep-cycle.sh` — 睡眠循环本体（设 RTC 闹钟、休眠、醒来自检、`--status` 只读、`MODE=auto` 判定）。
+- `deploy/s0-power/s0-sleep-ctl.sh` — 控制面：install / status / disarm / sleep-now。
 - `deploy/s0-power/s0-sleep-cycle.service` / `.timer` — systemd 单元。
 - `deploy/s0-power/sleep-cycle.env.example` — 配置样例。
-- `deploy/s0-power-probe.sh` — 硬件体检：网卡归属、`Supports Wake-on`、`mem_sleep`、swap、RTC、服务状态，输出 `VERDICT_S3` / `VERDICT_S4` / `VERDICT_HIBERNATE` / `VERDICT_WOL`。
+- `deploy/s0-power-probe.sh` — 硬件体检与档位判定。
 - `deploy/s0-wake.sh` — 魔术包发包脚本（旧版，按 ARP 查 MAC，需有线口已接好）。

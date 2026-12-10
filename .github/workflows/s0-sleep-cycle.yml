@@ -1,0 +1,94 @@
+name: s0-sleep-cycle
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "要做什么"
+        type: choice
+        default: status
+        options:
+          - status
+          - install
+          - disarm
+          - sleep-now
+      mode:
+        description: "休眠档位"
+        type: choice
+        default: auto
+        options:
+          - auto
+          - suspend
+          - hibernate
+      sleep_at:
+        description: "每天几点睡（HH:MM，本地时区）"
+        type: string
+        default: ""
+      wake_at:
+        description: "每天几点醒（HH:MM，本地时区）"
+        type: string
+        default: ""
+      wake_in:
+        description: "sleep-now 时：多少分钟后自醒（分钟）"
+        type: string
+        default: ""
+
+concurrency:
+  group: s0-sleep-cycle
+  cancel-in-progress: false
+
+jobs:
+  s0:
+    name: sleep-cycle-on-s0
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: deploy/s0-power-x
+
+      - name: setup tailscale
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTH_KEY }}
+          hostname: gh-ci-s0
+
+      - name: probe s0
+        run: |
+          set -uo pipefail
+          { sudo tailscale status; sudo tailscale ip -4; sudo tailscale ping -c 2 100.125.10.2; } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      - name: upload control files to s0
+        run: |
+          set -uo pipefail
+          sudo tailscale ssh root@100.125.10.2 "mkdir -p /tmp/s0-sleep" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          for f in s0-sleep-cycle.sh s0-sleep-ctl.sh s0-sleep-cycle.service s0-sleep-cycle.timer sleep-cycle.env.example; do
+            echo "== send $f ==" | tee -a "$GITHUB_STEP_SUMMARY"
+            sudo tailscale ssh root@100.125.10.2 "cat > /tmp/s0-sleep/$f" < "deploy/s0-power/$f" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          done
+          sudo tailscale ssh root@100.125.10.2 "ls -l /tmp/s0-sleep" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      - name: run sleep-cycle control
+        env:
+          ACTION: ${{ inputs.action }}
+          MODE: ${{ inputs.mode }}
+          SLEEP_AT: ${{ inputs.sleep_at }}
+          WAKE_AT: ${{ inputs.wake_at }}
+          WAKE_IN: ${{ inputs.wake_in }}
+        run: |
+          set -uo pipefail
+          rc=255
+          for attempt in 1 2 3; do
+            echo "== transport attempt $attempt ==" | tee -a "$GITHUB_STEP_SUMMARY"
+            sudo tailscale ssh root@100.125.10.2 \
+              "ACTION='$ACTION' MODE='$MODE' SLEEP_AT='$SLEEP_AT' WAKE_AT='$WAKE_AT' WAKE_IN='$WAKE_IN' bash /tmp/s0-sleep/s0-sleep-ctl.sh" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+            rc=${PIPESTATUS[0]}
+            echo "== remote exit: $rc ==" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" = "255" ]; then
+              echo "transport error，重试" | tee -a "$GITHUB_STEP_SUMMARY"
+              sleep 20
+              continue
+            fi
+            break
+          done
+          exit $rc
