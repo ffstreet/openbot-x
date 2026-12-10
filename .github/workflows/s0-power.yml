@@ -74,15 +74,22 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTH_KEY }}
           hostname: gh-ci-s0-power
-          # 关键修复：默认 ssh-strict=true 会因 runner 上没有 s0 的主机密钥而
-          # 直接拒绝连接（"No ED25519 host key is known ... strict checking"），
-          # 表现为假绿。这里改为非严格校验，让通道真正打通。
-          ssh-strict: false
+          # 说明：tailscale/github-action@v2 不接受 ssh-strict 这个输入
+          # （GitHub 会报 "Unexpected input(s) 'ssh-strict'"），写在这里是空转。
+          # 本工作流用 tailscale ssh（认证走 tailnet，不经宿主机的 known_hosts），
+          # 所以主机密钥严格校验不适用。
 
       - name: probe s0
         run: |
           set -uo pipefail
           { sudo tailscale status; } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          # s0 若关机，tailnet 上表现为 offline + SSH dial timeout，
+          # 这不是通道故障。显式写一行结论，避免误判。
+          if sudo tailscale status 2>/dev/null | grep -q '^100.125.10.2 .* offline'; then
+            echo "PROBE_VERDICT=S0_OFFLINE s0 在 tailnet 上为 offline（关机或休眠，不是 CI 通道故障）" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "PROBE_VERDICT=S0_ONLINE_OR_UNKNOWN 未在 tailnet 状态里看到 s0 offline" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: upload control files to s0
         if: ${{ inputs.stage && inputs.stage != 'probe' }}
