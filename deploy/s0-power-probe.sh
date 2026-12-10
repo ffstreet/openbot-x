@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# s0 电源/网卡/WoL 只读探测 v4
-# 2026-12-10 修订：新增 WoL 可行性判定与休眠档位判定。
+# s0 电源/网卡/WoL 只读探测 v5
+# 2026-12-10 修订：新增 WoL 可行性判定与休眠档位判定；v5 新增 USB 设备身份与端口明细。
 set -uo pipefail
 
 echo "=== 1. NIC 与链路 ==="
@@ -82,3 +82,17 @@ if [ "${SWAP_B:-0}" -ge "${MEM_B:-1}" ] && [ "${MEM_B:-0}" -gt 0 ]; then
 else
   echo "VERDICT_HIBERNATE=swap 不足，hibernate 会失败；只能用 suspend"
 fi
+
+echo
+echo "=== 10. USB 设备身份与端口 ==="
+lsusb 2>/dev/null
+for d in /sys/bus/usb/devices/*/; do
+  echo "== $d"
+  echo "  product=$(cat "$d/product" 2>/dev/null)"
+  echo "  manufacturer=$(cat "$d/manufacturer" 2>/dev/null)"
+  echo "  idVendor=$(cat "$d/idVendor" 2>/dev/null) idProduct=$(cat "$d/idProduct" 2>/dev/null)"
+  echo "  busnum=$(cat "$d/busnum" 2>/dev/null) portnum=$(cat "$d/portnum" 2>/dev/null)"
+  echo "  devpath=$(cat "$d/devpath" 2>/dev/null)"
+done
+echo "--- dmesg: USB 枚举与输入设备 ---"
+dmesg 2>/dev/null | grep -Ei "usb [0-9]+-[0-9.]+: new|input:|hid-generic|Logitech" | tail -60
