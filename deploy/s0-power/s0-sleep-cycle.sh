@@ -64,6 +64,12 @@ if [ "$DO_STATUS" = "1" ]; then
   exit 0
 fi
 
+# 取消标记：定时器路径（无 CLI 参数）下拒绝休眠；手动 sleep-now 不受此限制。
+if [ -z "$CLI_MODE" ] && [ -z "$CLI_WAKE_AT" ] && [ -z "$CLI_WAKE_IN" ] && [ -f "${S0_SLEEP_CANCEL_FILE:-/etc/s0/sleep-canceled}" ]; then
+  log "检测到取消标记 ${S0_SLEEP_CANCEL_FILE:-/etc/s0/sleep-canceled}，拒绝休眠"
+  exit 0
+fi
+
 # 3) 前置检查
 command -v rtcwake >/dev/null 2>&1 || { log "缺 rtcwake（apt-get install -y rtcwake）"; exit 4; }
 [ -n "$RTC_DIR" ] || { log "无 RTC 设备"; exit 4; }
