@@ -115,8 +115,8 @@ EOF
     log "取消自动休眠：停用、移除并屏蔽定时器"
     systemctl disable --now s0-sleep-cycle.timer 2>/dev/null || true
     systemctl stop s0-sleep-cycle.service 2>/dev/null || true
-    rm -f /etc/systemd/system/s0-sleep-cycle.timer
-    systemctl mask s0-sleep-cycle.timer 2>/dev/null || true
+    rm -f /etc/systemd/system/s0-sleep-cycle.timer /etc/systemd/system/s0-sleep-cycle.service
+    systemctl mask s0-sleep-cycle.timer s0-sleep-cycle.service 2>/dev/null || true
     systemctl daemon-reload
     mkdir -p /etc/s0
     printf 'canceled %s\n' "$(date -Is)" > "$CANCEL_FILE"
