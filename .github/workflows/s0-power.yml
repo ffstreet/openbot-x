@@ -17,6 +17,7 @@ on:
           - sleep-status
           - sleep-install
           - sleep-disarm
+          - cancel
           - sleep-now
       mode:
         description: "休眠档位"
@@ -95,6 +96,15 @@ jobs:
             echo "PROBE_VERDICT=S0_ONLINE_OR_UNKNOWN 未在 tailnet 状态里看到 s0 offline" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: cancel auto-sleep fast path
+        if: ${{ inputs.stage == 'cancel' }}
+        run: |
+          set -uo pipefail
+          # 先把定时器彻底废掉，再谈别的。命令本身不依赖任何上传文件。
+          sudo tailscale ssh root@100.125.10.2 "systemctl disable --now s0-sleep-cycle.timer 2>/dev/null; systemctl stop s0-sleep-cycle.service 2>/dev/null; rm -f /etc/systemd/system/s0-sleep-cycle.timer; systemctl mask s0-sleep-cycle.timer 2>/dev/null; systemctl daemon-reload; mkdir -p /etc/s0; printf 'canceled %s\n' \"\$(date -Is)\" > /etc/s0/sleep-canceled; for f in /sys/class/rtc/rtc*/wakealarm; do [ -w \"\$f\" ] && echo 0 > \"\$f\" 2>/dev/null; done; echo CANCEL_DONE" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=${PIPESTATUS[0]}
+          echo "== cancel exit: $rc ==" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: upload control files to s0
         if: ${{ inputs.stage && inputs.stage != 'probe' }}
         run: |
@@ -107,7 +117,7 @@ jobs:
           sudo tailscale ssh root@100.125.10.2 "ls -l /tmp/s0-sleep" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       - name: run sleep-cycle control
-        if: ${{ inputs.stage && inputs.stage != 'probe' }}
+        if: ${{ inputs.stage && inputs.stage != 'probe' && inputs.stage != 'cancel' }}
         env:
           STAGE: ${{ inputs.stage }}
           MODE: ${{ inputs.mode }}
@@ -120,6 +130,7 @@ jobs:
             sleep-status)  ACTION=status ;;
             sleep-install) ACTION=install ;;
             sleep-disarm)  ACTION=disarm ;;
+            cancel)       ACTION=cancel ;;
             sleep-now)    ACTION=sleep-now ;;
             *) echo "未知 stage=$STAGE" | tee -a "$GITHUB_STEP_SUMMARY"; exit 2 ;;
           esac
