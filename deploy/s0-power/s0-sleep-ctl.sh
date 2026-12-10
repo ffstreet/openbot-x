@@ -15,6 +15,7 @@ ACTION="${ACTION:-status}"
 SRC_DIR="${SRC_DIR:-/tmp/s0-sleep}"
 TAG="s0-sleep-ctl"
 ENV_FILE="${S0_SLEEP_ENV:-/etc/s0/sleep-cycle.env}"
+CANCEL_FILE="${S0_SLEEP_CANCEL_FILE:-/etc/s0/sleep-canceled}"
 
 log() { printf '%s [%s] %s\n' "$(date -Is)" "$TAG" "$*"; }
 die() { log "错误: $*"; exit 1; }
@@ -34,6 +35,7 @@ set_env() {
 
 case "$ACTION" in
   install)
+    [ -f "$CANCEL_FILE" ] && die "已取消自动休眠（$CANCEL_FILE 存在），拒绝安装定时睡眠"
     [ -f "$SRC_DIR/s0-sleep-cycle.sh" ] || die "缺 $SRC_DIR/s0-sleep-cycle.sh"
     log "安装 s0-sleep-cycle.sh -> /usr/local/sbin/"
     install -Dm755 "$SRC_DIR/s0-sleep-cycle.sh" /usr/local/sbin/s0-sleep-cycle.sh
@@ -64,7 +66,7 @@ Description=s0 定时休眠（到点睡，RTC 闹钟到点自醒）
 
 [Timer]
 OnCalendar=*-*-* ${SLEEP_AT_EFF}
-Persistent=true
+Persistent=false
 Unit=s0-sleep-cycle.service
 
 [Install]
@@ -109,6 +111,20 @@ EOF
     log "已停用，RTC 闹钟已清零"
     ;;
 
+  cancel)
+    log "取消自动休眠：停用、移除并屏蔽定时器"
+    systemctl disable --now s0-sleep-cycle.timer 2>/dev/null || true
+    systemctl stop s0-sleep-cycle.service 2>/dev/null || true
+    rm -f /etc/systemd/system/s0-sleep-cycle.timer
+    systemctl mask s0-sleep-cycle.timer 2>/dev/null || true
+    systemctl daemon-reload
+    mkdir -p /etc/s0
+    printf 'canceled %s\n' "$(date -Is)" > "$CANCEL_FILE"
+    for f in /sys/class/rtc/rtc*/wakealarm; do
+      [ -w "$f" ] && echo 0 > "$f" 2>/dev/null
+    done
+    log "已取消：定时器已停用并屏蔽，RTC 闹钟已清零"
+    ;;
   sleep-now)
     ARGS=()
     [ -n "${MODE:-}" ] && ARGS+=(--mode "$MODE")
@@ -124,6 +140,6 @@ EOF
     ;;
 
   *)
-    die "未知 ACTION=$ACTION（可用 install/status/disarm/sleep-now）"
+    die "未知 ACTION=$ACTION（可用 install/status/disarm/cancel/sleep-now）"
     ;;
 esac
