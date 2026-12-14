@@ -1,7 +1,7 @@
 # run-swift-qwen4.ps1 - measure the Swift Qwen4-35B-A3B GSQ-RCO GGUF on this Windows GPU box.
 # Run in an elevated PowerShell:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File run-swift-qwen4.ps1 -Tier Q2_K_XL
-# Options: -Tier Q2_K_XL|IQ3_XXS|IQ3_S|IQ2_S  -Probe  -SkipDownload  -Ctx "2048,4096,8192,16384"
+# Options: -Tier Q2_K_XL|IQ3_XXS|IQ3_S|IQ2_S  -Ctx "2048,4096,8192,16384"  -Probe  -SkipDownload
 param(
   [ValidateSet('Q2_K_XL','IQ3_XXS','IQ3_S','IQ2_S')] [string]$Tier = 'Q2_K_XL',
   [string]$Ctx = '2048,4096,8192,16384,32768',
@@ -52,13 +52,15 @@ $gpu = & nvidia-smi --query-gpu=name,memory.total,memory.used,driver_version --f
 Say ("GPU: " + ($gpu -join ' | '))
 $ram = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)
 Say ("RAM: {0} GB" -f $ram)
-$free = @{}
+$freeGB = 0
 Get-PSDrive -PSProvider FileSystem | ForEach-Object {
-  $free[$_.Name] = [math]::Round($_.Free / 1GB, 1)
-  Say ("disk {0}: {1:N1} GB free of {2:N1} GB" -f $_.Name, ($_.Free / 1GB), (($_.Used + $_.Free) / 1GB))
+  $f = [math]::Round($_.Free / 1GB, 1)
+  if ($f -gt $freeGB) { $freeGB = $f }
+  Say ("disk {0}: {1:N1} GB free of {2:N1} GB" -f $_.Name, $f, (($_.Used + $_.Free) / 1GB))
 }
+Say ("largest free volume: {0:N1} GB" -f $freeGB)
 
-Say '===== 2. llama.cpp (windows cuda build) ====='
+Say '===== 2. llama.cpp (windows build) ====='
 $llamaDir = Join-Path $Root 'llama'
 $cli = (Get-ChildItem -Path $llamaDir -Recurse -Filter 'llama-cli.exe' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
 if (-not $cli) {
@@ -67,15 +69,22 @@ if (-not $cli) {
     $rel = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'ps' } -Uri 'https://api.github.com/repos/ggml-org/llama.cpp/releases/latest' -TimeoutSec 30
     if ($rel.tag_name) { $tag = $rel.tag_name }
   } catch { Say ("github api failed, using pinned $tag") }
-  $cudart = "cudart-llama-$tag-bin-win-cuda-12.4-x64.zip"
-  $zip = Join-Path $Root $cudart
-  foreach ($base in @("https://github.com/ggml-org/llama.cpp/releases/download/$tag/$cudart", "https://ghfast.top/https://github.com/ggml-org/llama.cpp/releases/download/$tag/$cudart")) {
-    if (Get-File $base $zip 0) { break }
-  }
-  if (Test-Path $zip) {
-    Say 'extracting'
+  $assets = @(
+    "cudart-llama-bin-win-cuda-12.4-x64.zip",
+    "llama-bin-win-vulkan-x64.zip",
+    "llama-bin-win-cpu-x64.zip"
+  )
+  foreach ($a in $assets) {
+    $zip = Join-Path $Root $a
+    $ok = $false
+    foreach ($base in @("https://github.com/ggml-org/llama.cpp/releases/download/$tag/$a", "https://ghfast.top/https://github.com/ggml-org/llama.cpp/releases/download/$tag/$a")) {
+      if (Get-File $base $zip 0) { $ok = $true; break }
+    }
+    if (-not $ok) { continue }
+    Say ("extracting " + $a)
     Expand-Archive -Force -Path $zip -DestinationPath $llamaDir
     $cli = (Get-ChildItem -Path $llamaDir -Recurse -Filter 'llama-cli.exe' | Select-Object -First 1).FullName
+    if ($cli) { Say ("using " + $a); break }
   }
 }
 if (-not $cli) { Say 'FATAL: llama-cli.exe not found'; exit 2 }
@@ -86,20 +95,31 @@ $shard1Repo = 'huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF'
 $shard1Path = "ukisai-Swift/Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00001-of-00002.gguf"
 $shard1Size = @{ 'Q2_K_XL' = 14462927072; 'IQ3_XXS' = 15537914080; 'IQ3_S' = 16613949664; 'IQ2_S' = 13386391776 }[$Tier]
 $ngramRepo  = 'ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF'
-$ngramPath  = 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf_file'
-$ngramSize  = 21760487616
 $shard1 = Join-Path $ModelDir "Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00001-of-00002.gguf"
 $shard2 = Join-Path $ModelDir "Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00002-of-00002.gguf"
+
+# the n-gram table is the base model's table, unchanged by the ablation, so the Q8_0 copy
+# from the upstream repo works with the ablated weights
+$useQ8 = $freeGB -gt 45
+if ($useQ8) {
+  $ngramPath = 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf_file'
+  $ngramSize = 21760487616
+  Say ("using the Q8_0 n-gram table (21.76 GB) - disk allows it")
+} else {
+  $ngramPath = "ukisai-Swift/Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00002-of-00002.gguf"
+  $ngramSize = 40960917696
+  Say ("not enough free disk for the Q8_0 table, using the bundled BF16 one (40.96 GB)")
+}
 $need = ($shard1Size + $ngramSize) / 1GB
-Say ("need about {0:N1} GB for weights + Q8_0 n-gram table" -f $need)
+Say ("need about {0:N1} GB for weights + n-gram table" -f $need)
 if ($Probe) { Say 'probe only - stopping before download'; exit 0 }
 if (-not $SkipDownload) {
   $h1 = Get-HfHost $shard1Repo $shard1Path
   Say ("shard 1 host: " + $h1)
   Get-File "$h1/$shard1Repo/resolve/main/$shard1Path" $shard1 $shard1Size | Out-Null
-  $h2 = Get-HfHost $ngramRepo $ngramPath
+  $h2 = Get-HfHost $shard1Repo $ngramPath
   Say ("n-gram host: " + $h2)
-  Get-File "$h2/$ngramRepo/resolve/main/$ngramPath" $shard2 $ngramSize | Out-Null
+  Get-File "$h2/$shard1Repo/resolve/main/$ngramPath" $shard2 $ngramSize | Out-Null
 }
 Get-ChildItem $ModelDir | ForEach-Object { Say ("model file {0}: {1:N2} GB" -f $_.Name, ($_.Length / 1GB)) }
 
@@ -121,12 +141,12 @@ foreach ($ctx in ($Ctx -split ',')) {
   $text = Get-Content $log -Raw -ErrorAction SilentlyContinue
   $model = ([regex]::Match($text, 'model buffer size:\s*([0-9.]+) MiB')).Groups[1].Value
   $kv    = ([regex]::Match($text, 'KV buffer size:\s*([0-9.]+) MiB')).Groups[1].Value
-  $ok    = ($text -match 'eval time' -or $text -match 'llama_perplexity' -or $text -match 'model size')
-  $oom   = ($text -match 'failed to allocate' -or $text -match 'CUDA error' -or $text -match 'out of memory' -or $text -match 'ggml_backend_cuda_buffer_type_alloc_buffer: allocating')
-  $tps   = ([regex]::Match($text, 'eval time:\s*[0-9.]+ ms / ([0-9.]+) tokens')).Groups[1].Value
+  $tps   = ([regex]::Match($text, '([0-9.]+) tokens per second')).Groups[1].Value
+  $ok    = ($text -match 'eval time' -or $text -match 'model size')
+  $oom   = ($text -match 'failed to allocate' -or $text -match 'CUDA error' -or $text -match 'out of memory' -or $text -match 'ggml_backend_cuda_buffer_type_alloc_buffer: allocating' -or $text -match 'no such file')
   Say ("ctx={0} rc={1} ok={2} oom={3} modelBuf={4} MiB kvBuf={5} MiB peakVRAM={6} MiB tok/s={7} time={8:N1}s" -f $ctx, $rc, $ok, $oom, $model, $kv, $vram, $tps, $sw.Elapsed.TotalSeconds)
-  $results += [pscustomobject]@{ ctx = $ctx; rc = $rc; ok = $ok; oom = $oom; modelMiB = $model; kvMiB = $kv; peakVRAMMiB = $vram; tokPerSec = $tps; seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1) }
-  if ($oom) { Say 'stop sweep: out of memory'; break }
+  $results += [pscustomobject]@{ ctx = $ctx; rc = $rc; ok = $ok; oom = $oom; modelMiB = $model; kvMiB = $kv; peakVRAMMiB = $vram; tokPerSec = $tps; seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1); log = $log }
+  if ($oom -and $ctx -le 2048) { Say 'the model did not load at all - stopping'; break }
 }
 
 Say '===== 5. summary ====='
