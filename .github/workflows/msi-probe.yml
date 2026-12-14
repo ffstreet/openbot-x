@@ -1,5 +1,10 @@
 name: msi-probe
 on:
+  push:
+    branches: ["deploy/msi-probe-x"]
+    paths:
+      - ".github/workflows/msi-probe.yml"
+      - "deploy/msi-probe/**"
   workflow_dispatch:
 
 concurrency:
@@ -32,23 +37,29 @@ jobs:
             echo "== ping msi =="
             sudo tailscale ping -c 2 --timeout 8s 100.75.200.45 2>&1 | head -6 || true
             echo "== tailnet ports on msi-z790p =="
-            for p in 22 135 139 445 3389 5900 5985 5986 8080 8799 11434 5000 7860 3000; do
+            for p in 22 135 139 445 3389 5900 5985 5986 8080 8799 11434 5000 7860 3000 43707 28417; do
               if timeout 5 bash -c "cat < /dev/null > /dev/tcp/100.75.200.45/$p" 2>/dev/null; then echo "OPEN $p"; else echo "closed $p"; fi
             done
             echo "== https 100.75.200.45:8080 =="
-            curl -sk -m 8 -o /dev/null -w 'code=%{http_code}\n' https://100.75.200.45:8080/ || true
+            curl -sk -m 8 -D - -o /dev/null https://100.75.200.45:8080/ | head -12 || true
             curl -sk -m 8 https://100.75.200.45:8080/ | head -c 300 || true; echo
             echo "== https 100.75.200.45:8799 =="
-            curl -sk -m 8 -o /dev/null -w 'code=%{http_code}\n' https://100.75.200.45:8799/ || true
-            curl -sk -m 8 https://100.75.200.45:8799/ | head -c 300 || true; echo
+            curl -sk -m 12 -D - -o /dev/null https://100.75.200.45:8799/ | head -12 || true
+            curl -sk -m 12 https://100.75.200.45:8799/ | head -c 400 || true; echo
+            echo "== https 100.75.200.45:8799/api/health =="
+            curl -sk -m 12 -D - https://100.75.200.45:8799/api/health | head -c 500 || true; echo
+            echo "== http (plain) on 8080/8799 =="
+            curl -s -m 8 -D - http://100.75.200.45:8080/ | head -8 || true
+            curl -s -m 8 -D - http://100.75.200.45:8799/ | head -8 || true
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       - name: probe msi-z790p from s0 over home LAN
         run: |
           set -uo pipefail
           sudo tailscale ssh root@100.125.10.2 "bash -s" <<'EOS' 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
-          echo "== s0 lan view of 192.168.1.7 =="
+          echo "== s0 lan addresses =="
           ip -4 addr | grep -E 'inet ' || true
+          echo "== lan ports on 192.168.1.7 =="
           for p in 22 135 139 445 3389 5900 5985 5986 8080 8799 11434 5000 7860 3000; do
             if timeout 5 bash -c "cat < /dev/null > /dev/tcp/192.168.1.7/$p" 2>/dev/null; then echo "LAN OPEN $p"; else echo "LAN closed $p"; fi
           done
