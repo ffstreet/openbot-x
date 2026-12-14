@@ -4,15 +4,13 @@ on:
     branches: ["deploy/msi-probe-x"]
     paths:
       - ".github/workflows/msi-run.yml"
+      - "deploy/msi-probe/control_server.py"
       - "deploy/msi-probe/run-swift-qwen4.ps1"
   workflow_dispatch:
 
 concurrency:
   group: msi-run-${{ github.ref }}
   cancel-in-progress: false
-
-permissions:
-  contents: write
 
 jobs:
   run:
@@ -29,72 +27,60 @@ jobs:
         uses: tailscale/github-action@v2
         with:
           authkey: ${{ secrets.TS_AUTH_KEY }}
-          hostname: gh-ci-msi-run
+          hostname: gh-ci-msi-swift
 
       - name: make an ephemeral ssh key and publish it
         run: |
           set -uo pipefail
           rm -f ~/.ssh/id_msi*
           ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_msi -C ci-msi
-          PUB="$(cat ~/.ssh/id_msi.pub)"
           echo "== public key =="
-          echo "$PUB"
+          cat ~/.ssh/id_msi.pub
           IP="$(sudo tailscale ip -4 | head -1)"
           echo "== runner tailnet ip: $IP =="
           echo "IP=$IP" >> "$GITHUB_ENV"
-          for attempt in 1 2 3; do
-            code=$(curl -sS -X PUT \
-              -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-              -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${{ github.repository }}/contents/deploy/msi-probe/ci-pubkey.txt?ref=${{ github.ref_name }}" \
-              -d "{\"message\":\"chore: publish ci ssh pubkey\",\"content\":\"$(printf '%s' "$PUB" | base64 -w0)\",\"branch\":\"${{ github.ref_name }}\"}" \
-              -o /dev/null -w '%{http_code}')
-            echo "pubkey publish attempt $attempt -> $code"
-            [ "$code" = "200" ] || [ "$code" = "201" ] && break
-            sleep 5
-          done
+          echo "== node side command =="
+          echo "irm https://raw.githubusercontent.com/ffstreet/openbot-x/deploy/msi-probe-x/deploy/msi-probe/msi-join.ps1 | iex"
+          PUBKEY_FILE=~/.ssh/id_msi.pub PORT=8765 python3 deploy/msi-probe/control_server.py &
+          sleep 3
+          curl -sS http://127.0.0.1:8765/pubkey | head -c 80; echo
 
-      - name: wait for key based access on the node
+      - name: wait for the node to join
         run: |
           set -uo pipefail
-          HOST=100.75.200.45
-          USERS="Administrator administrator root henry Henry dehengxu msi msi-z790p user"
-          for attempt in $(seq 1 60); do
-            for u in $USERS; do
-              if ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-                   -o ConnectTimeout=8 -i ~/.ssh/id_msi "$u@$HOST" 'echo ACCESS_OK && whoami' 2>/dev/null | tee /tmp/who.txt | grep -q ACCESS_OK; then
-                echo "ACCESS_USER=$u" >> "$GITHUB_ENV"
-                echo "access as $u"
-                cat /tmp/who.txt
-                exit 0
-              fi
-            done
-            echo "attempt $attempt: no user accepted the key yet"
+          for i in $(seq 1 90); do
+            body="$(curl -sS http://127.0.0.1:8765/joined 2>/dev/null || true)"
+            if [ "$body" != "null" ] && [ -n "$body" ]; then
+              echo "joined: $body"
+              echo "NODE_USER=$(echo "$body" | sed -n 's/.*"user" *: *"\([^"]*\)".*/\1/p')" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "attempt $i: waiting for the node to run the join script"
             sleep 30
           done
-          echo "no key based access after the wait window"
+          echo "the node never joined"
           exit 1
 
       - name: upload and run the measurement script on the node
         run: |
           set -uo pipefail
           HOST=100.75.200.45
-          U="${ACCESS_USER}"
+          U="${NODE_USER}"
           B64="$(base64 -w0 deploy/msi-probe/run-swift-qwen4.ps1)"
           echo "== script bytes: $(wc -c < deploy/msi-probe/run-swift-qwen4.ps1) =="
-          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$U@$HOST" "if not exist C:\\llm mkdir C:\\llm" || true
+          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_msi "$U@$HOST" "if not exist C:\\llm mkdir C:\\llm" || true
           i=0
           while [ -n "$B64" ]; do
             CHUNK="${B64:0:2000}"
             B64="${B64:2000}"
-            ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$U@$HOST" "echo $CHUNK>>C:\\llm\\script.b64" || exit 1
+            ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_msi "$U@$HOST" "echo $CHUNK>>C:\\llm\\script.b64" || exit 1
             i=$((i+1))
             if [ $((i % 5)) -eq 0 ]; then echo "  uploaded $i chunks"; fi
           done
           echo "== $i chunks uploaded =="
-          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$U@$HOST" "powershell -NoProfile -Command \"[IO.File]::WriteAllBytes('C:\\llm\\run-swift-qwen4.ps1',[Convert]::FromBase64String((Get-Content -Raw -LiteralPath C:\\llm\\script.b64)))\"" || exit 1
-          echo "== script decoded, running =="
-          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$U@$HOST" "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\llm\\run-swift-qwen4.ps1 -Tier Q2_K_XL" 2>&1 | tee "$RUNNER_TEMP/node-run.log" || true
+          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_msi "$U@$HOST" "powershell -NoProfile -Command \"[IO.File]::WriteAllBytes('C:\\llm\\run-swift-qwen4.ps1',[Convert]::FromBase64String((Get-Content -Raw -LiteralPath C:\\llm\\script.b64)))\"" || exit 1
+          echo "== script decoded, running on the node =="
+          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i ~/.ssh/id_msi "$U@$HOST" "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\llm\\run-swift-qwen4.ps1 -Tier Q2_K_XL" 2>&1 | tee "$RUNNER_TEMP/node-run.log" || true
           {
             echo '===== node output ====='
             cat "$RUNNER_TEMP/node-run.log"
