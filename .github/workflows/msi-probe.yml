@@ -32,27 +32,19 @@ jobs:
         run: |
           set -uo pipefail
           {
-            echo "== tailscale status (filtered) =="
-            sudo tailscale status | grep -Ei 'msi|s0' || true
-            echo "== ping msi =="
-            sudo tailscale ping -c 2 --timeout 8s 100.75.200.45 2>&1 | head -6 || true
             echo "== tailnet ports on msi-z790p =="
             for p in 22 135 139 445 3389 5900 5985 5986 8080 8799 11434 5000 7860 3000; do
               if timeout 5 bash -c "cat < /dev/null > /dev/tcp/100.75.200.45/$p" 2>/dev/null; then echo "OPEN $p"; else echo "closed $p"; fi
             done
-            echo "== ssh banner =="
-            timeout 15 bash -c 'exec 3<>/dev/tcp/100.75.200.45/22; head -c 200 <&3' 2>&1 | head -3 || true
-            echo "== ssh auth methods offered (root) =="
-            timeout 25 ssh -vv -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 root@100.75.200.45 exit 2>&1 | grep -Ei 'remote software|Authentications that can continue|Permission denied|no mutual signature|Offering' | head -10 || true
-            echo "== ssh auth methods offered (Administrator) =="
-            timeout 25 ssh -vv -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 Administrator@100.75.200.45 exit 2>&1 | grep -Ei 'remote software|Authentications that can continue|Permission denied' | head -10 || true
-            echo "== smb null session =="
-            timeout 30 smbclient -N -L //100.75.200.45 2>&1 | head -25 || true
-            echo "== https 8080 with SNI =="
-            curl -sk -m 12 --resolve msi-z790p.bombay-char.ts.net:8080:100.75.200.45 -D - https://msi-z790p.bombay-char.ts.net:8080/ 2>&1 | head -30 || true
-            echo "== https 8799 with SNI =="
-            curl -sk -m 12 --resolve msi-z790p.bombay-char.ts.net:8799:100.75.200.45 -D - https://msi-z790p.bombay-char.ts.net:8799/ 2>&1 | head -30 || true
-            echo "== tls cert subjects =="
-            timeout 15 openssl s_client -connect 100.75.200.45:8080 -servername msi-z790p.bombay-char.ts.net </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates 2>&1 | head -6 || true
-            timeout 15 openssl s_client -connect 100.75.200.45:8799 -servername msi-z790p.bombay-char.ts.net </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates 2>&1 | head -6 || true
+            echo "== ssh auth methods =="
+            timeout 25 ssh -vv -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 Administrator@100.75.200.45 exit 2>&1 | grep -Ei 'remote software|Authentications that can continue|Permission denied' | head -6 || true
+            echo "== local api surface on 8799 =="
+            for p in /api/health /api/version /v1/models /api/sessions /api/agents /api/threads /api/state /api/computers /api/terminal /api/cua /api/providers /api/chat /api/config /openapi.json /api/connections; do
+              code=$(curl -sk -m 8 -o /tmp/body.txt -w '%{http_code}' --resolve msi-z790p.bombay-char.ts.net:8799:100.75.200.45 "https://msi-z790p.bombay-char.ts.net:8799$p" || echo ERR)
+              size=$(wc -c < /tmp/body.txt 2>/dev/null || echo 0)
+              echo "--- $p -> $code (${size}B)"
+              if [ "$code" != "404" ] && [ "$code" != "ERR" ] && [ "$size" -lt 900 ]; then head -c 900 /tmp/body.txt; echo; fi
+            done
+            echo "== 8080 backend =="
+            curl -sk -m 10 -D - --resolve msi-z790p.bombay-char.ts.net:8080:100.75.200.45 https://msi-z790p.bombay-char.ts.net:8080/ | head -10 || true
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
