@@ -1,9 +1,10 @@
 # msi-join.ps1 - let the CI job drive this machine over SSH.
-# Run it in an ELEVATED PowerShell on the machine itself.
-# Preferred (the CI job prints its key in the run log):
-#   irm https://raw.githubusercontent.com/ffstreet/openbot-x/deploy/msi-probe-x/deploy/msi-probe/msi-join.ps1 | iex -PubKey 'ssh-ed25519 AAAA... ci-msi'
-# Without -PubKey the script asks the CI runner for the key over the tailnet.
-param([string]$PubKey = '')
+# Run it in an ELEVATED PowerShell on the machine itself:
+#   iwr https://raw.githubusercontent.com/ffstreet/openbot-x/deploy/msi-probe-x/deploy/msi-probe/msi-join.ps1 -OutFile $env:TEMP\msi-join.ps1; & $env:TEMP\msi-join.ps1
+param(
+  [string]$PubKey = '',
+  [string]$KeyUrl = 'https://raw.githubusercontent.com/ffstreet/openbot-x/deploy/msi-probe-x/deploy/msi-probe/ci-pubkey.txt'
+)
 
 $ErrorActionPreference = 'Continue'
 
@@ -17,10 +18,16 @@ $peers = @()
 try {
   $st = (& $ts status --json | ConvertFrom-Json)
   $peers = @($st.Peer.PSObject.Properties.Value | Where-Object { $_.HostName -like 'gh-ci-msi*' })
-} catch { Write-Host ("tailscale status failed: " + $_.Exception.Message) }
+} catch { Write-Host ('tailscale status failed: ' + $_.Exception.Message) }
 
 if (-not $PubKey) {
-  Write-Host '[1/4] asking the CI runner for its public key ...'
+  Write-Host '[1/4] getting the CI public key ...'
+  try {
+    $k = (Invoke-WebRequest -UseBasicParsing -Uri $KeyUrl -TimeoutSec 20).Content.Trim()
+    if ($k -match '^ssh-') { $PubKey = $k; Write-Host ('  from ' + $KeyUrl) }
+  } catch { Write-Host ('  repo fetch failed: ' + $_.Exception.Message) }
+}
+if (-not $PubKey) {
   foreach ($p in $peers) {
     foreach ($ip in @($p.TailscaleIPs)) {
       Write-Host ("  trying {0} ({1}) at {2}" -f $p.HostName, $p.Online, $ip)
@@ -32,10 +39,7 @@ if (-not $PubKey) {
     if ($PubKey) { break }
   }
 }
-if (-not $PubKey) {
-  Write-Error 'no public key: pass it with -PubKey (the CI job prints it in its run log)'
-  exit 1
-}
+if (-not $PubKey) { Write-Error 'no public key available'; exit 1 }
 Write-Host "[2/4] public key: $PubKey"
 
 Write-Host '[3/4] installing it ...'
@@ -46,15 +50,15 @@ if ($admin -and (Test-Path $sshDir)) {
   if (-not (Test-Path $admKey)) { New-Item -ItemType File -Path $admKey | Out-Null }
   if (-not (Select-String -Path $admKey -SimpleMatch $PubKey -Quiet)) { Add-Content -Path $admKey -Value $PubKey }
   & icacls $admKey /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
-  Write-Host ("  installed for administrators: {0}" -f $admKey)
+  Write-Host ('  installed for administrators: ' + $admKey)
 }
 $userKey = Join-Path $env:USERPROFILE '.ssh\authorized_keys'
 New-Item -ItemType Directory -Force -Path (Split-Path $userKey) | Out-Null
 if (-not (Test-Path $userKey)) { New-Item -ItemType File -Path $userKey | Out-Null }
 if (-not (Select-String -Path $userKey -SimpleMatch $PubKey -Quiet)) { Add-Content -Path $userKey -Value $PubKey }
 & icacls $userKey /inheritance:r /grant "*$env:USERNAME`:F" /grant '*S-1-5-18:F' | Out-Null
-Write-Host ("  installed for this user: {0}" -f $userKey)
-try { Set-Service sshd -StartupType Automatic -ErrorAction Stop; Start-Service sshd -ErrorAction Stop; Write-Host '  sshd running' } catch { Write-Host ("  sshd: " + $_.Exception.Message) }
+Write-Host ('  installed for this user: ' + $userKey)
+try { Set-Service sshd -StartupType Automatic -ErrorAction Stop; Start-Service sshd -ErrorAction Stop; Write-Host '  sshd running' } catch { Write-Host ('  sshd: ' + $_.Exception.Message) }
 
 Write-Host '[4/4] reporting back to the CI job (optional) ...'
 $payload = @{ user = $env:USERNAME; host = $env:COMPUTERNAME; admin = $admin } | ConvertTo-Json -Compress
@@ -62,7 +66,7 @@ foreach ($p in $peers) {
   foreach ($ip in @($p.TailscaleIPs)) {
     try {
       Invoke-RestMethod -Method Post -Uri ("http://{0}:8765/joined" -f $ip) -Body $payload -ContentType 'application/json' -TimeoutSec 8 | Out-Null
-      Write-Host ("  joined via {0}" -f $ip)
+      Write-Host ('  joined via ' + $ip)
       break
     } catch { }
   }
