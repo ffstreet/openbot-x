@@ -90,14 +90,14 @@ jobs:
           ssh $SSHOPT "$U@$HOST" "if not exist C:\\llm mkdir C:\\llm" || true
           i=0
           while [ -n "$B64" ]; do
-            CHUNK="${B64:0clearnot}"
-            B64="${B64:2000}"
+            CHUNK="$(printf '%s' "$B64" | cut -c1-2000)"
+            B64="$(printf '%s' "$B64" | cut -c2001-)"
             ssh $SSHOPT "$U@$HOST" "echo $CHUNK>>C:\\llm\\script.b64" || exit 1
             i=$((i+1))
             if [ $((i % 5)) -eq 0 ]; then echo "  uploaded $i chunks"; fi
           done
           echo "== $i chunks uploaded =="
-          ssh $SSHOPT "$U@$HOST" "powershell -NoProfile -Command \"[IO.File]::WriteAllBytes('C:\\llm\\run-swift-qwen4.ps1',[Convert]::FromBase64String((Get-Content -Raw -LiteralPath C:\\llm\\script.b64) -replace '\\s',''))\"" || exit 1
+          ssh $SSHOPT "$U@$HOST" "powershell -NoProfile -Command \"\$b=(Get-Content -Raw -LiteralPath C:\\llm\\script.b64) -replace '[^A-Za-z0-9+/=]',''; [IO.File]::WriteAllBytes('C:\\llm\\run-swift-qwen4.ps1',[Convert]::FromBase64String(\$b))\"" || exit 1
           echo "== script decoded, running on the node =="
           ssh $SSHOPT "$U@$HOST" "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\llm\\run-swift-qwen4.ps1 -Tier Q2_K_XL" 2>&1 | tee "$RUNNER_TEMP/node-run.log" || true
           {
