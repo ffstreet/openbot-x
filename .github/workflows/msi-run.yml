@@ -10,6 +10,9 @@ concurrency:
   group: msi-run-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: write
+
 jobs:
   run:
     name: measure-on-msi-z790p
@@ -27,20 +30,27 @@ jobs:
           authkey: ${{ secrets.TS_AUTH_KEY }}
           hostname: gh-ci-msi-swift
 
-      - name: make an ephemeral ssh key
+      - name: make an ephemeral ssh key and publish it
         run: |
           set -uo pipefail
           rm -f ~/.ssh/id_msi*
           ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_msi -C ci-msi
           PUB="$(cat ~/.ssh/id_msi.pub)"
+          for attempt in 1 2 3; do
+            code=$(curl -sS -X PUT \
+              -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/contents/deploy/msi-probe/ci-pubkey.txt?ref=${{ github.ref_name }}" \
+              -d "{\"message\":\"chore: publish ci ssh pubkey\",\"content\":\"$(printf '%s' "$PUB" | base64 -w0)\",\"branch\":\"${{ github.ref_name }}\"}" \
+              -o /dev/null -w '%{http_code}')
+            echo "pubkey publish attempt $attempt -> $code"
+            if [ "$code" = "200" ] || [ "$code" = "201" ]; then break; fi
+            sleep 5
+          done
           {
-            echo '### run this on msi-z790p in an ELEVATED PowerShell'
+            echo '### on msi-z790p, in an ELEVATED PowerShell, run'
             echo '```'
-            echo 'irm https://raw.githubusercontent.com/ffstreet/openbot-x/deploy/msi-probe-x/deploy/msi-probe/msi-join.ps1 | iex -PubKey "'"$PUB"'"'
-            echo '```'
-            echo 'public key:'
-            echo '```'
-            echo "$PUB"
+            echo 'iwr https://raw.githubusercontent.com/ffstreet/openbot-x/deploy/msi-probe-x/deploy/msi-probe/msi-join.ps1 -OutFile $env:TEMP\msi-join.ps1; & $env:TEMP\msi-join.ps1'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "== public key =="
@@ -71,10 +81,10 @@ jobs:
                 exit 0
               fi
             done
-            echo "attempt $i: waiting for the node to install the key"
+            echo "attempt $i: waiting for the node to run the join script"
             sleep 30
           done
-          echo "the node never installed the key"
+          echo "the node never joined"
           exit 1
 
       - name: upload and run the measurement script on the node
