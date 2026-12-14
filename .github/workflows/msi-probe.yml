@@ -1,0 +1,57 @@
+name: msi-probe
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: msi-probe-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: probe-msi-z790p
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: deploy/msi-probe-x
+
+      - name: setup tailscale
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTH_KEY }}
+          hostname: gh-ci-msi-probe
+
+      - name: probe msi-z790p over tailnet
+        run: |
+          set -uo pipefail
+          {
+            echo "== tailscale status (filtered) =="
+            sudo tailscale status | grep -Ei 'msi|s0' || true
+            echo "== ping msi =="
+            sudo tailscale ping -c 2 --timeout 8s 100.75.200.45 2>&1 | head -6 || true
+            echo "== tailnet ports on msi-z790p =="
+            for p in 22 135 139 445 3389 5900 5985 5986 8080 8799 11434 5000 7860 3000; do
+              if timeout 5 bash -c "cat < /dev/null > /dev/tcp/100.75.200.45/$p" 2>/dev/null; then echo "OPEN $p"; else echo "closed $p"; fi
+            done
+            echo "== https 100.75.200.45:8080 =="
+            curl -sk -m 8 -o /dev/null -w 'code=%{http_code}\n' https://100.75.200.45:8080/ || true
+            curl -sk -m 8 https://100.75.200.45:8080/ | head -c 300 || true; echo
+            echo "== https 100.75.200.45:8799 =="
+            curl -sk -m 8 -o /dev/null -w 'code=%{http_code}\n' https://100.75.200.45:8799/ || true
+            curl -sk -m 8 https://100.75.200.45:8799/ | head -c 300 || true; echo
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      - name: probe msi-z790p from s0 over home LAN
+        run: |
+          set -uo pipefail
+          sudo tailscale ssh root@100.125.10.2 "bash -s" <<'EOS' 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          echo "== s0 lan view of 192.168.1.7 =="
+          ip -4 addr | grep -E 'inet ' || true
+          for p in 22 135 139 445 3389 5900 5985 5986 8080 8799 11434 5000 7860 3000; do
+            if timeout 5 bash -c "cat < /dev/null > /dev/tcp/192.168.1.7/$p" 2>/dev/null; then echo "LAN OPEN $p"; else echo "LAN closed $p"; fi
+          done
+          echo "== neigh =="
+          ip neigh | head -20 || true
+          EOS
