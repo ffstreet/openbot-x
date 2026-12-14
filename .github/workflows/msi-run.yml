@@ -4,8 +4,6 @@ on:
     branches: ["deploy/msi-probe-x"]
     paths:
       - ".github/workflows/msi-run.yml"
-      - "deploy/msi-probe/control_server.py"
-      - "deploy/msi-probe/run-swift-qwen4.ps1"
   workflow_dispatch:
 
 concurrency:
@@ -16,7 +14,7 @@ jobs:
   run:
     name: measure-on-msi-z790p
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 120
     steps:
       - name: checkout
         uses: actions/checkout@v4
@@ -36,13 +34,13 @@ jobs:
           ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_msi -C ci-msi
           PUB="$(cat ~/.ssh/id_msi.pub)"
           {
-            echo '### the node side needs this public key'
-            echo '```'
-            echo "$PUB"
-            echo '```'
-            echo 'On msi-z790p, in an ELEVATED PowerShell, run:'
+            echo '### run this on msi-z790p in an ELEVATED PowerShell'
             echo '```'
             echo 'irm https://raw.githubusercontent.com/ffstreet/openbot-x/deploy/msi-probe-x/deploy/msi-probe/msi-join.ps1 | iex -PubKey "'"$PUB"'"'
+            echo '```'
+            echo 'public key:'
+            echo '```'
+            echo "$PUB"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           echo "== public key =="
@@ -58,7 +56,7 @@ jobs:
           set -uo pipefail
           HOST=100.75.200.45
           USERS="Administrator administrator root henry Henry dehengxu msi msi-z790p user"
-          for i in $(seq 1 100); do
+          for i in $(seq 1 60); do
             body="$(curl -sS http://127.0.0.1:8765/joined 2>/dev/null || true)"
             if [ -n "$body" ] && [ "$body" != "null" ]; then
               echo "join report: $body"
@@ -73,10 +71,10 @@ jobs:
                 exit 0
               fi
             done
-            echo "attempt $i: waiting for the node to run the join script"
+            echo "attempt $i: waiting for the node to install the key"
             sleep 30
           done
-          echo "the node never joined"
+          echo "the node never installed the key"
           exit 1
 
       - name: upload and run the measurement script on the node
