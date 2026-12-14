@@ -17,7 +17,7 @@ if (-not $ts) { Write-Error 'tailscale.exe not found'; exit 1 }
 $peers = @()
 try {
   $st = (& $ts status --json | ConvertFrom-Json)
-  $peers = @($st.Peer.PSObject.Properties.Value | Where-Object { $_.HostName -like 'gh-ci-msi*' })
+  $peers = @($st.Peer.PSObject.Properties.Value | Where-Object { $_.HostName -like 'gh-ci-msi-swift*' })
 } catch { Write-Host ('tailscale status failed: ' + $_.Exception.Message) }
 
 if (-not $PubKey) {
