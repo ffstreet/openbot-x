@@ -70,9 +70,9 @@ if (-not $cli) {
     if ($rel.tag_name) { $tag = $rel.tag_name }
   } catch { Say ("github api failed, using pinned $tag") }
   $assets = @(
-    "cudart-llama-bin-win-cuda-12.4-x64.zip",
-    "llama-bin-win-vulkan-x64.zip",
-    "llama-bin-win-cpu-x64.zip"
+    'cudart-llama-bin-win-cuda-12.4-x64.zip',
+    'llama-bin-win-vulkan-x64.zip',
+    'llama-bin-win-cpu-x64.zip'
   )
   foreach ($a in $assets) {
     $zip = Join-Path $Root $a
@@ -81,45 +81,43 @@ if (-not $cli) {
       if (Get-File $base $zip 0) { $ok = $true; break }
     }
     if (-not $ok) { continue }
-    Say ("extracting " + $a)
+    Say ('extracting ' + $a)
     Expand-Archive -Force -Path $zip -DestinationPath $llamaDir
     $cli = (Get-ChildItem -Path $llamaDir -Recurse -Filter 'llama-cli.exe' | Select-Object -First 1).FullName
-    if ($cli) { Say ("using " + $a); break }
+    if ($cli) { Say ('using ' + $a); break }
   }
 }
 if (-not $cli) { Say 'FATAL: llama-cli.exe not found'; exit 2 }
-Say ("llama-cli: " + $cli)
+Say ('llama-cli: ' + $cli)
 
 Say '===== 3. model files ====='
-$shard1Repo = 'huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF'
-$shard1Path = "ukisai-Swift/Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00001-of-00002.gguf"
-$shard1Size = @{ 'Q2_K_XL' = 14462927072; 'IQ3_XXS' = 15537914080; 'IQ3_S' = 16613949664; 'IQ2_S' = 13386391776 }[$Tier]
-$ngramRepo  = 'ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF'
+$wRepo = 'huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF'
+$wPath = "ukisai-Swift/Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00001-of-00002.gguf"
+$wSize = @{ 'Q2_K_XL' = 14462927072; 'IQ3_XXS' = 15537914080; 'IQ3_S' = 16613949664; 'IQ2_S' = 13386391776 }[$Tier]
+$nQ8Path  = 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf_file'
+$nQ8Size  = 21760487616
+$nBFPath  = "ukisai-Swift/Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00002-of-00002.gguf"
+$nBFSize  = 40960917696
 $shard1 = Join-Path $ModelDir "Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00001-of-00002.gguf"
 $shard2 = Join-Path $ModelDir "Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00002-of-00002.gguf"
 
-# the n-gram table is the base model's table, unchanged by the ablation, so the Q8_0 copy
-# from the upstream repo works with the ablated weights
-$useQ8 = $freeGB -gt 45
+$useQ8 = ($freeGB - 3) -ge (($wSize + $nQ8Size) / 1GB)
 if ($useQ8) {
-  $ngramPath = 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf_file'
-  $ngramSize = 21760487616
-  Say ("using the Q8_0 n-gram table (21.76 GB) - disk allows it")
+  $nPath = $nQ8Path; $nSize = $nQ8Size; $nRepo = 'ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF'
+  Say 'n-gram table: Q8_0 copy (21.76 GB) from the ukisai repo'
 } else {
-  $ngramPath = "ukisai-Swift/Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00002-of-00002.gguf"
-  $ngramSize = 40960917696
-  Say ("not enough free disk for the Q8_0 table, using the bundled BF16 one (40.96 GB)")
+  $nPath = $nBFPath; $nSize = $nBFSize; $nRepo = $wRepo
+  Say 'n-gram table: bundled BF16 copy (40.96 GB) - disk does not allow the Q8_0 one'
 }
-$need = ($shard1Size + $ngramSize) / 1GB
-Say ("need about {0:N1} GB for weights + n-gram table" -f $need)
+Say ("need about {0:N1} GB for weights + n-gram table, {1:N1} GB free" -f (($wSize + $nSize) / 1GB), $freeGB)
 if ($Probe) { Say 'probe only - stopping before download'; exit 0 }
 if (-not $SkipDownload) {
-  $h1 = Get-HfHost $shard1Repo $shard1Path
-  Say ("shard 1 host: " + $h1)
-  Get-File "$h1/$shard1Repo/resolve/main/$shard1Path" $shard1 $shard1Size | Out-Null
-  $h2 = Get-HfHost $shard1Repo $ngramPath
-  Say ("n-gram host: " + $h2)
-  Get-File "$h2/$shard1Repo/resolve/main/$ngramPath" $shard2 $ngramSize | Out-Null
+  $h1 = Get-HfHost $wRepo $wPath
+  Say ('shard 1 host: ' + $h1)
+  Get-File "$h1/$wRepo/resolve/main/$wPath" $shard1 $wSize | Out-Null
+  $h2 = Get-HfHost $nRepo $nPath
+  Say ('n-gram host: ' + $h2)
+  Get-File "$h2/$nRepo/resolve/main/$nPath" $shard2 $nSize | Out-Null
 }
 Get-ChildItem $ModelDir | ForEach-Object { Say ("model file {0}: {1:N2} GB" -f $_.Name, ($_.Length / 1GB)) }
 
@@ -143,10 +141,21 @@ foreach ($ctx in ($Ctx -split ',')) {
   $kv    = ([regex]::Match($text, 'KV buffer size:\s*([0-9.]+) MiB')).Groups[1].Value
   $tps   = ([regex]::Match($text, '([0-9.]+) tokens per second')).Groups[1].Value
   $ok    = ($text -match 'eval time' -or $text -match 'model size')
-  $oom   = ($text -match 'failed to allocate' -or $text -match 'CUDA error' -or $text -match 'out of memory' -or $text -match 'ggml_backend_cuda_buffer_type_alloc_buffer: allocating' -or $text -match 'no such file')
+  $oom   = ($text -match 'failed to allocate' -or $text -match 'CUDA error' -or $text -match 'out of memory' -or $text -match 'ggml_backend_cuda_buffer_type_alloc_buffer: allocating')
   Say ("ctx={0} rc={1} ok={2} oom={3} modelBuf={4} MiB kvBuf={5} MiB peakVRAM={6} MiB tok/s={7} time={8:N1}s" -f $ctx, $rc, $ok, $oom, $model, $kv, $vram, $tps, $sw.Elapsed.TotalSeconds)
   $results += [pscustomobject]@{ ctx = $ctx; rc = $rc; ok = $ok; oom = $oom; modelMiB = $model; kvMiB = $kv; peakVRAMMiB = $vram; tokPerSec = $tps; seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1); log = $log }
-  if ($oom -and $ctx -le 2048) { Say 'the model did not load at all - stopping'; break }
+  if ($ctx -eq 2048 -and -not $ok) {
+    Say 'the model did not load at all'
+    if ($useQ8) {
+      Say 'retrying with the bundled BF16 n-gram table'
+      $h2 = Get-HfHost $wRepo $nBFPath
+      Get-File "$h2/$wRepo/resolve/main/$nBFPath" $shard2 $nBFSize | Out-Null
+      $useQ8 = $false
+      continue
+    }
+    break
+  }
+  if ($oom) { Say 'stopping the sweep: out of memory'; break }
 }
 
 Say '===== 5. summary ====='
@@ -157,4 +166,4 @@ if ($best) {
 } else {
   Say ("RESULT tier={0} no context fitted" -f $Tier)
 }
-Say ("logs: " + $LogDir)
+Say ('logs: ' + $LogDir)
