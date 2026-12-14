@@ -12,13 +12,24 @@ param(
 $ErrorActionPreference = 'Continue'
 $ProgressPreference    = 'SilentlyContinue'
 
-$Root     = 'C:\llm'
+function Say([string]$m) { Write-Host ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $m) }
+
+Say '===== 1. system ====='
+$gpu = & nvidia-smi --query-gpu=name,memory.total,memory.used,driver_version --format=csv,noheader 2>&1
+Say ('GPU: ' + ($gpu -join ' | '))
+$ram = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)
+Say ('RAM: {0} GB' -f $ram)
+$vol = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Name -match '^[A-Z]:$' }
+$vol | ForEach-Object { Say ('disk {0}: {1:N1} GB free of {2:N1} GB' -f $_.Name, ($_.Free / 1GB), (($_.Used + $_.Free) / 1GB)) }
+$best = $vol | Sort-Object { $_.Free } -Descending | Select-Object -First 1
+if (-not $best) { Say 'FATAL: no usable volume'; exit 2 }
+$freeGB = [math]::Round($best.Free / 1GB, 1)
+$Root = ($best.Name + ':\llm')
+Say ('using {0} ({1:N1} GB free)' -f $Root, $freeGB)
 $ModelDir = Join-Path $Root 'model'
 $LogDir   = Join-Path $Root 'logs'
 New-Item -ItemType Directory -Force -Path $ModelDir, $LogDir | Out-Null
 $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-
-function Say([string]$m) { Write-Host ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $m) }
 
 function Get-File([string]$url, [string]$out, [long]$expect) {
   for ($i = 1; $i -le 8; $i++) {
@@ -33,7 +44,7 @@ function Get-File([string]$url, [string]$out, [long]$expect) {
     }
     Start-Sleep -Seconds 10
   }
-  Say ("FAILED: " + $url)
+  Say ('FAILED: ' + $url)
   return $false
 }
 
@@ -47,19 +58,6 @@ function Get-HfHost([string]$repo, [string]$path) {
   return 'https://hf-mirror.com'
 }
 
-Say '===== 1. system ====='
-$gpu = & nvidia-smi --query-gpu=name,memory.total,memory.used,driver_version --format=csv,noheader 2>&1
-Say ("GPU: " + ($gpu -join ' | '))
-$ram = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)
-Say ("RAM: {0} GB" -f $ram)
-$freeGB = 0
-Get-PSDrive -PSProvider FileSystem | ForEach-Object {
-  $f = [math]::Round($_.Free / 1GB, 1)
-  if ($f -gt $freeGB) { $freeGB = $f }
-  Say ("disk {0}: {1:N1} GB free of {2:N1} GB" -f $_.Name, $f, (($_.Used + $_.Free) / 1GB))
-}
-Say ("largest free volume: {0:N1} GB" -f $freeGB)
-
 Say '===== 2. llama.cpp (windows build) ====='
 $llamaDir = Join-Path $Root 'llama'
 $cli = (Get-ChildItem -Path $llamaDir -Recurse -Filter 'llama-cli.exe' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
@@ -68,7 +66,7 @@ if (-not $cli) {
   try {
     $rel = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'ps' } -Uri 'https://api.github.com/repos/ggml-org/llama.cpp/releases/latest' -TimeoutSec 30
     if ($rel.tag_name) { $tag = $rel.tag_name }
-  } catch { Say ("github api failed, using pinned $tag") }
+  } catch { Say ('github api failed, using pinned ' + $tag) }
   $assets = @(
     'cudart-llama-bin-win-cuda-12.4-x64.zip',
     'llama-bin-win-vulkan-x64.zip',
@@ -94,22 +92,32 @@ Say '===== 3. model files ====='
 $wRepo = 'huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF'
 $wPath = "ukisai-Swift/Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00001-of-00002.gguf"
 $wSize = @{ 'Q2_K_XL' = 14462927072; 'IQ3_XXS' = 15537914080; 'IQ3_S' = 16613949664; 'IQ2_S' = 13386391776 }[$Tier]
-$nQ8Path  = 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf_file'
-$nQ8Size  = 21760487616
-$nBFPath  = "ukisai-Swift/Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00002-of-00002.gguf"
-$nBFSize  = 40960917696
+$nQ8Repo = 'ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF'
+$nQ8Path = 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf_file'
+$nQ8Size = 21760487616
+$nBFRepo = $wRepo
+$nBFPath = "ukisai-Swift/Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00002-of-00002.gguf"
+$nBFSize = 40960917696
 $shard1 = Join-Path $ModelDir "Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00001-of-00002.gguf"
 $shard2 = Join-Path $ModelDir "Swift-Qwen4-35B-A3B-GSQ-RCO-$Tier-00002-of-00002.gguf"
 
-$useQ8 = ($freeGB - 3) -ge (($wSize + $nQ8Size) / 1GB)
+$needQ8 = ($wSize + $nQ8Size) / 1GB
+$needBF = ($wSize + $nBFSize) / 1GB
+$useQ8 = $false
+if (($freeGB - 2) -ge $needQ8) { $useQ8 = $true }
+elseif (($freeGB - 2) -ge $needBF) { $useQ8 = $false }
+else {
+  Say ('FATAL: not enough disk. tier ' + $Tier + ' needs ' + ('{0:N1}' -f $needQ8) + ' GB (Q8_0 n-gram) or ' + ('{0:N1}' -f $needBF) + ' GB (BF16 n-gram), free is ' + ('{0:N1}' -f $freeGB) + ' GB')
+  exit 3
+}
 if ($useQ8) {
-  $nPath = $nQ8Path; $nSize = $nQ8Size; $nRepo = 'ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF'
+  $nRepo = $nQ8Repo; $nPath = $nQ8Path; $nSize = $nQ8Size
   Say 'n-gram table: Q8_0 copy (21.76 GB) from the ukisai repo'
 } else {
-  $nPath = $nBFPath; $nSize = $nBFSize; $nRepo = $wRepo
-  Say 'n-gram table: bundled BF16 copy (40.96 GB) - disk does not allow the Q8_0 one'
+  $nRepo = $nBFRepo; $nPath = $nBFPath; $nSize = $nBFSize
+  Say 'n-gram table: bundled BF16 copy (40.96 GB) - the Q8_0 one does not fit'
 }
-Say ("need about {0:N1} GB for weights + n-gram table, {1:N1} GB free" -f (($wSize + $nSize) / 1GB), $freeGB)
+Say ('need about {0:N1} GB for weights + n-gram table, {1:N1} GB free' -f (($wSize + $nSize) / 1GB), $freeGB)
 if ($Probe) { Say 'probe only - stopping before download'; exit 0 }
 if (-not $SkipDownload) {
   $h1 = Get-HfHost $wRepo $wPath
@@ -148,8 +156,8 @@ foreach ($ctx in ($Ctx -split ',')) {
     Say 'the model did not load at all'
     if ($useQ8) {
       Say 'retrying with the bundled BF16 n-gram table'
-      $h2 = Get-HfHost $wRepo $nBFPath
-      Get-File "$h2/$wRepo/resolve/main/$nBFPath" $shard2 $nBFSize | Out-Null
+      $h2 = Get-HfHost $nBFRepo $nBFPath
+      Get-File "$h2/$nBFRepo/resolve/main/$nBFPath" $shard2 $nBFSize | Out-Null
       $useQ8 = $false
       continue
     }
