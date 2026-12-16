@@ -1,0 +1,74 @@
+name: localmind-scan
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: deploy/msi-probe-x
+      - name: setup tailscale
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTH_KEY }}
+          hostname: gh-ci-msi-swift
+      - name: probe tailscale ssh
+        run: |
+          set -uo pipefail
+          TS_IP="$(sudo tailscale ip -4 | head -1)"
+          echo "runner tailnet ip: $TS_IP"
+          MAC_SCAN='echo "== host: $(hostname)"; echo "== user: $(whoami)"; echo "== mdfind"; mdfind -name localmind 2>/dev/null | head -40; echo "== find by name"; find /Users -maxdepth 7 -iname "*localmind*" 2>/dev/null | head -40; echo "== git config hits"; grep -rls "localmind" /Users --include=config 2>/dev/null | grep "/.git/" | head -20'
+          LINUX_SCAN='echo "== host: $(hostname)"; echo "== user: $(whoami)"; echo "== find by name"; find /home /root /opt /srv /var/tmp -maxdepth 6 -iname "*localmind*" 2>/dev/null | head -40; echo "== git config hits"; grep -rls "localmind" /home /root --include=config 2>/dev/null | head -20'
+          { echo ""; echo "## localmind scan via tailscale ssh"; echo ""; echo "runner tailnet ip: $TS_IP"; } >> "$GITHUB_STEP_SUMMARY"
+          for h in dh-mt-mbp xdhwork-1 xdhwork dh-mbp dh-mbp-1 s4 s5 s7 ss8 msi-z790p; do
+            hit=""
+            for u in dehengxu henry root; do
+              if timeout 60 tailscale ssh --timeout=15 "$u@$h" "echo TS_SSH_OK" 2>&1 | grep -q TS_SSH_OK; then hit="$u"; break; fi
+            done
+            echo "== $h : ${hit:-no-ts-ssh}"
+            if [ -n "$hit" ]; then
+              case "$h" in
+                s4|s5|s7|ss8) cmd="$LINUX_SCAN" ;;
+                *) cmd="$MAC_SCAN" ;;
+              esac
+              B64="$(printf '%s' "$cmd" | base64 -w0)"
+              timeout 600 tailscale ssh --timeout=15 "$hit@$h" "echo $B64 | base64 -d | bash" 2>&1 | tee "$RUNNER_TEMP/$h.log" || true
+              { echo ""; echo "### $h (user $hit)"; echo '```'; cat "$RUNNER_TEMP/$h.log" 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+      - name: probe msi-z790p over ssh with ci pubkey
+        run: |
+          set -uo pipefail
+          HOST=100.75.200.45
+          rm -f ~/.ssh/id_msi*
+          ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_msi -C ci-msi >/dev/null
+          PUB="$(cat ~/.ssh/id_msi.pub)"
+          code=$(curl -sS -X PUT -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/contents/deploy/msi-probe/ci-pubkey.txt?ref=${{ github.ref_name }}" -d "{\"message\":\"chore: publish ci ssh pubkey\",\"content\":\"$(printf '%s' "$PUB" | base64 -w0)\",\"branch\":\"${{ github.ref_name }}\"}" -o /dev/null -w '%{http_code}')
+          echo "pubkey publish -> $code"
+          PUBKEY_FILE=~/.ssh/id_msi.pub PORT=8765 python3 deploy/msi-probe/control_server.py &
+          sleep 3
+          ACCESS=""
+          for i in $(seq 1 16); do
+            body="$(curl -sS http://127.0.0.1:8765/joined 2>/dev/null || true)"
+            if [ -n "$body" ] && [ "$body" != "null" ]; then
+              U="$(echo "$body" | sed -n 's/.*"user" *: *"\([^"]*\)".*/\1/p')"
+              [ -n "$U" ] && ACCESS="$U"
+            fi
+            if [ -n "$ACCESS" ]; then break; fi
+            echo "attempt $i: waiting for the node to run msi-join.ps1"
+            sleep 30
+          done
+          if [ -z "$ACCESS" ]; then
+            { echo ""; echo "### msi-z790p: node did not join in time"; } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "node joined as $ACCESS"
+          PS='$roots=@("C:\Users","C:\llm","C:\Projects","C:\repos","C:\src","C:\dev","C:\work","C:\git","D:\"); Write-Output ("== host: " + $env:COMPUTERNAME); foreach ($r in $roots) { if (Test-Path $r) { Write-Output ("-- " + $r); Get-ChildItem -Path $r -Recurse -Force -Directory -Filter "*localmind*" -ErrorAction SilentlyContinue | Select-Object -First 40 -ExpandProperty FullName } }'
+          ENC="$(printf '%s' "$PS" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)"
+          timeout 900 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -i ~/.ssh/id_msi "$ACCESS@$HOST" "powershell -NoProfile -EncodedCommand $ENC" 2>&1 | tee "$RUNNER_TEMP/msi.log" || true
+          { echo ""; echo "### msi-z790p (windows, user $ACCESS)"; echo '```'; cat "$RUNNER_TEMP/msi.log" 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
