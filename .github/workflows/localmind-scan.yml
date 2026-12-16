@@ -21,29 +21,33 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTH_KEY }}
           hostname: gh-ci-msi-swift
-      - name: probe tailscale ssh
+      - name: diagnose tailscale ssh
         run: |
           set -uo pipefail
           TS_IP="$(sudo tailscale ip -4 | head -1)"
           echo "runner tailnet ip: $TS_IP"
-          MAC_SCAN='echo "== host: $(hostname)"; echo "== user: $(whoami)"; echo "== mdfind"; mdfind -name localmind 2>/dev/null | head -40; echo "== find by name"; find /Users -maxdepth 7 -iname "*localmind*" 2>/dev/null | head -40; echo "== git config hits"; grep -rls "localmind" /Users --include=config 2>/dev/null | grep "/.git/" | head -20'
-          LINUX_SCAN='echo "== host: $(hostname)"; echo "== user: $(whoami)"; echo "== find by name"; find /home /root /opt /srv /var/tmp -maxdepth 6 -iname "*localmind*" 2>/dev/null | head -40; echo "== git config hits"; grep -rls "localmind" /home /root --include=config 2>/dev/null | head -20'
-          { echo ""; echo "## localmind scan via tailscale ssh"; echo ""; echo "runner tailnet ip: $TS_IP"; } >> "$GITHUB_STEP_SUMMARY"
-          for h in dh-mt-mbp xdhwork-1 xdhwork dh-mbp dh-mbp-1 s4 s5 s7 ss8 msi-z790p; do
-            hit=""
-            for u in dehengxu henry root; do
-              if timeout 60 tailscale ssh --timeout=15 "$u@$h" "echo TS_SSH_OK" 2>&1 | grep -q TS_SSH_OK; then hit="$u"; break; fi
+          echo "== tailscale version"; tailscale version || true
+          echo "== tailscale status (peers)"; sudo tailscale status || true
+          echo "== plain tailscale ssh"; timeout 30 tailscale ssh --timeout=12 dehengxu@dh-mt-mbp "echo TS_SSH_OK" 2>&1 || true
+          echo "== sudo tailscale ssh"; timeout 30 sudo tailscale ssh --timeout=12 dehengxu@dh-mt-mbp "echo TS_SSH_OK" 2>&1 || true
+          echo "== tailscale ssh as root on s4"; timeout 30 sudo tailscale ssh --timeout=12 root@s4 "echo TS_SSH_OK" 2>&1 || true
+      - name: port probe on tailnet hosts
+        run: |
+          set -uo pipefail
+          {
+            echo ""
+            echo "## port probe"
+            echo ""
+            echo "| host | ip | 22 | 5900 | 8799 | 9000 |"
+            echo "| --- | --- | --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for row in "dh-mt-mbp 100.65.137.57" "xdhwork-1 100.84.130.28" "xdhwork 100.78.59.73" "dh-mbp 100.97.235.87" "dh-mbp-1 100.105.188.118" "s4 100.83.128.67" "s5 100.70.145.94" "s7 100.99.250.18" "ss8 100.120.68.39" "msi-z790p 100.75.200.45"; do
+            h="${row%% *}"; ip="${row##* }"
+            vals=""
+            for p in 22 5900 8799 9000; do
+              if timeout 6 bash -c "cat < /dev/null > /dev/tcp/$ip/$p" 2>/dev/null; then vals="$vals open |"; else vals="$vals closed |"; fi
             done
-            echo "== $h : ${hit:-no-ts-ssh}"
-            if [ -n "$hit" ]; then
-              case "$h" in
-                s4|s5|s7|ss8) cmd="$LINUX_SCAN" ;;
-                *) cmd="$MAC_SCAN" ;;
-              esac
-              B64="$(printf '%s' "$cmd" | base64 -w0)"
-              timeout 600 tailscale ssh --timeout=15 "$hit@$h" "echo $B64 | base64 -d | bash" 2>&1 | tee "$RUNNER_TEMP/$h.log" || true
-              { echo ""; echo "### $h (user $hit)"; echo '```'; cat "$RUNNER_TEMP/$h.log" 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            fi
+            echo "| $h | $ip | $vals" | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: probe msi-z790p over ssh with ci pubkey
         run: |
@@ -52,7 +56,15 @@ jobs:
           rm -f ~/.ssh/id_msi*
           ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_msi -C ci-msi >/dev/null
           PUB="$(cat ~/.ssh/id_msi.pub)"
-          code=$(curl -sS -X PUT -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/contents/deploy/msi-probe/ci-pubkey.txt?ref=${{ github.ref_name }}" -d "{\"message\":\"chore: publish ci ssh pubkey\",\"content\":\"$(printf '%s' "$PUB" | base64 -w0)\",\"branch\":\"${{ github.ref_name }}\"}" -o /dev/null -w '%{http_code}')
+          PATH_="deploy/msi-probe/ci-pubkey.txt"
+          SHA="$(curl -sS -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/contents/$PATH_?ref=${{ github.ref_name }}" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("sha",""))' 2>/dev/null || true)"
+          echo "current sha: $SHA"
+          if [ -n "$SHA" ]; then
+            BODY="{\"message\":\"chore: publish ci ssh pubkey\",\"content\":\"$(printf '%s' "$PUB" | base64 -w0)\",\"branch\":\"${{ github.ref_name }}\",\"sha\":\"$SHA\"}"
+          else
+            BODY="{\"message\":\"chore: publish ci ssh pubkey\",\"content\":\"$(printf '%s' "$PUB" | base64 -w0)\",\"branch\":\"${{ github.ref_name }}\"}"
+          fi
+          code=$(curl -sS -X PUT -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/contents/$PATH_?ref=${{ github.ref_name }}" -d "$BODY" -o /dev/null -w '%{http_code}')
           echo "pubkey publish -> $code"
           PUBKEY_FILE=~/.ssh/id_msi.pub PORT=8765 python3 deploy/msi-probe/control_server.py &
           sleep 3
