@@ -1,6 +1,10 @@
 name: localmind-scan
 on:
   workflow_dispatch:
+  push:
+    branches: ["deploy/msi-probe-x"]
+    paths:
+      - ".github/workflows/localmind-scan.yml"
 permissions:
   contents: write
 jobs:
