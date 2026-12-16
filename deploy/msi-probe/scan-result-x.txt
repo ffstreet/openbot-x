@@ -1,91 +1,15 @@
-runner tailnet ip: 100.64.207.93
-== tailscale ssh plain
-flag provided but not defined: -timeout
-USAGE
-  ssh [user@]<host> [args...]
-
-The 'tailscale ssh' command is an optional wrapper around the system 'ssh'
-command that's useful in some cases. Tailscale SSH does not require its use;
-most users running the Tailscale SSH server will prefer to just use the normal
-'ssh' command or their normal SSH client.
-
-The 'tailscale ssh' wrapper adds a few things:
-
-* It resolves the destination server name in its arguments using MagicDNS,
-  even if --accept-dns=false.
-* It works in userspace-networking mode, by supplying a ProxyCommand to the
-  system 'ssh' command that connects via a pipe through tailscaled.
-* It automatically checks the destination server's SSH host key against the
-  node's SSH host key as advertised via the Tailscale coordination server.
-== tailscale ssh sudo
-flag provided but not defined: -timeout
-USAGE
-  ssh [user@]<host> [args...]
-
-The 'tailscale ssh' command is an optional wrapper around the system 'ssh'
-command that's useful in some cases. Tailscale SSH does not require its use;
-most users running the Tailscale SSH server will prefer to just use the normal
-'ssh' command or their normal SSH client.
-
-The 'tailscale ssh' wrapper adds a few things:
-
-* It resolves the destination server name in its arguments using MagicDNS,
-  even if --accept-dns=false.
-* It works in userspace-networking mode, by supplying a ProxyCommand to the
-  system 'ssh' command that connects via a pipe through tailscaled.
-* It automatically checks the destination server's SSH host key against the
-  node's SSH host key as advertised via the Tailscale coordination server.
-== tailscale ssh root@s4
-flag provided but not defined: -timeout
-USAGE
-  ssh [user@]<host> [args...]
-
-The 'tailscale ssh' command is an optional wrapper around the system 'ssh'
-command that's useful in some cases. Tailscale SSH does not require its use;
-most users running the Tailscale SSH server will prefer to just use the normal
-'ssh' command or their normal SSH client.
-
-The 'tailscale ssh' wrapper adds a few things:
-
-* It resolves the destination server name in its arguments using MagicDNS,
-  even if --accept-dns=false.
-* It works in userspace-networking mode, by supplying a ProxyCommand to the
-  system 'ssh' command that connects via a pipe through tailscaled.
-* It automatically checks the destination server's SSH host key against the
-  node's SSH host key as advertised via the Tailscale coordination server.
-== tailscale ssh s7
-flag provided but not defined: -timeout
-USAGE
-  ssh [user@]<host> [args...]
-
-The 'tailscale ssh' command is an optional wrapper around the system 'ssh'
-command that's useful in some cases. Tailscale SSH does not require its use;
-most users running the Tailscale SSH server will prefer to just use the normal
-'ssh' command or their normal SSH client.
-
-The 'tailscale ssh' wrapper adds a few things:
-
-* It resolves the destination server name in its arguments using MagicDNS,
-  even if --accept-dns=false.
-* It works in userspace-networking mode, by supplying a ProxyCommand to the
-  system 'ssh' command that connects via a pipe through tailscaled.
-* It automatically checks the destination server's SSH host key against the
-  node's SSH host key as advertised via the Tailscale coordination server.
-## port probe
-| host | ip | 22 | 5900 | 8799 | 9000 |
-| --- | --- | --- | --- | --- | --- |
-| dh-mt-mbp | 100.65.137.57 |  open | open | open | closed |
-| xdhwork-1 | 100.84.130.28 |  open | open | open | closed |
-| xdhwork | 100.78.59.73 |  closed | closed | closed | closed |
-| dh-mbp | 100.97.235.87 |  open | open | closed | closed |
-| dh-mbp-1 | 100.105.188.118 |  open | open | open | closed |
-| s4 | 100.83.128.67 |  open | closed | closed | closed |
-| s5 | 100.70.145.94 |  open | closed | closed | closed |
-| s7 | 100.99.250.18 |  open | closed | closed | closed |
-| ss8 | 100.120.68.39 |  closed | closed | closed | closed |
-| msi-z790p | 100.75.200.45 |  open | closed | open | closed |
+runner tailnet ip: 100.102.100.89
+== dh-mt-mbp : no-ts-ssh
+== xdhwork-1 : no-ts-ssh
+== dh-mbp : no-ts-ssh
+== dh-mbp-1 : no-ts-ssh
+== s4 : no-ts-ssh
+== s5 : no-ts-ssh
+== s7 : no-ts-ssh
+== ss8 : no-ts-ssh
+== msi-z790p : no-ts-ssh
 Created directory '/home/runner/.ssh'.
-current sha: aa3d6b145fe787642eebd8326369e2f65029b3e4
+current sha: 261f27006e109e769a7d6d26c771dc38dcab3135
 pubkey publish -> 200
 attempt 1: waiting for the node to run msi-join.ps1
 attempt 2: waiting for the node to run msi-join.ps1
@@ -93,10 +17,4 @@ attempt 3: waiting for the node to run msi-join.ps1
 attempt 4: waiting for the node to run msi-join.ps1
 attempt 5: waiting for the node to run msi-join.ps1
 attempt 6: waiting for the node to run msi-join.ps1
-attempt 7: waiting for the node to run msi-join.ps1
-attempt 8: waiting for the node to run msi-join.ps1
-attempt 9: waiting for the node to run msi-join.ps1
-attempt 10: waiting for the node to run msi-join.ps1
-attempt 11: waiting for the node to run msi-join.ps1
-attempt 12: waiting for the node to run msi-join.ps1
 ### msi-z790p: node did not join in time
